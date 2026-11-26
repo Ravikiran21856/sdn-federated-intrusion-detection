@@ -12,6 +12,10 @@ Your project directory now contains all necessary deliverables for final college
 
 | Deliverable | File Path | Format / Action | Purpose |
 | :--- | :--- | :--- | :--- |
+| **Written Research Paper (PDF)** | `NVV_RAVI_KIRAN_24ME5A4605_RESEARCH_PAPER.pdf` | Direct PDF | 4-Page IEEE Publication Manuscript |
+| **IEEE Research Paper (HTML)** | `docs/paper.html` | Open in browser $\to$ `Ctrl + P` | 2-Column Printable IEEE Paper |
+| **IEEE Research Paper (Markdown)**| `docs/RESEARCH_PAPER.md` | Markdown Document | Complete research text, math & citations |
+| **IEEE LaTeX Manuscript** | `docs/paper.tex` | LaTeX Template | Submission to IEEE Conferences / Overleaf |
 | **Complete Project Report** | `docs/COLLEGE_PROJECT_REPORT.md` | Markdown / Document | Formal Academic Thesis (Chapters 1–6) |
 | **Printable Report (HTML/PDF)** | `docs/report.html` | Open in browser $\to$ `Ctrl + P` $\to$ Save as PDF | Hard-copy submission to Department Library |
 | **Project Synopsis** | `docs/PROJECT_SYNOPSIS.md` | Formal 4-page document | Guide & Evaluation Committee sign-off |
@@ -26,9 +30,14 @@ Your project directory now contains all necessary deliverables for final college
 
 ---
 
-## 🖨️ 2. HOW TO PRINT THE PROJECT REPORT & SYNOPSIS
+## 🖨️ 2. HOW TO PRINT THE PROJECT REPORT, RESEARCH PAPER & SYNOPSIS
 
-### Step 2.1: Print the Complete Project Report
+### Step 2.1: Print / Submit the Written Research Paper
+1. **Direct PDF**: Open `NVV_RAVI_KIRAN_24ME5A4605_RESEARCH_PAPER.pdf` in any PDF reader and print directly.
+2. **Interactive HTML**: Open `docs/paper.html` in Chrome or Edge and press `Ctrl + P` to print the high-fidelity 2-column IEEE format.
+3. **LaTeX / Overleaf**: Upload `docs/paper.tex` to Overleaf to submit to IEEE conferences or journals.
+
+### Step 2.2: Print the Complete Project Report
 1. Open the file `docs/report.html` in your web browser (Google Chrome, Microsoft Edge, or Firefox).
 2. Press **`Ctrl + P`** (or click the floating blue **"Print / Save as PDF"** button at the top-right corner).
 3. Under **Destination**, select **Save as PDF** (or your printer).
@@ -40,7 +49,7 @@ Your project directory now contains all necessary deliverables for final college
 5. Click **Save** to generate your submission-ready PDF (`AEGISNET_Project_Report.pdf`).
 6. Get it spiral-bound or hard-bound with an embossed cover according to your university guidelines.
 
-### Step 2.2: Print the Project Synopsis
+### Step 2.3: Print the Project Synopsis
 1. Convert `docs/PROJECT_SYNOPSIS.md` to PDF using VS Code (Markdown PDF extension) or open in Word and save as PDF.
 2. Submit this 4-page summary to your project coordinator/HOD.
 

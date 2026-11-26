@@ -37,8 +37,12 @@ This repository is equipped with complete, publication-grade academic documentat
 
 | Academic Deliverable | Document / Tool | Description |
 | :--- | :--- | :--- |
+| **Written Research Paper (PDF)** | [`NVV_RAVI_KIRAN_24ME5A4605_RESEARCH_PAPER.pdf`](NVV_RAVI_KIRAN_24ME5A4605_RESEARCH_PAPER.pdf) | Publication-ready 4-page IEEE Manuscript PDF |
+| **IEEE Research Paper (HTML)** | [`docs/paper.html`](docs/paper.html) | Interactive 2-column IEEE Conference Paper (Print with `Ctrl+P`) |
+| **IEEE Research Paper (Markdown)**| [`docs/RESEARCH_PAPER.md`](docs/RESEARCH_PAPER.md) | Complete manuscript text, derivations & benchmark data |
+| **IEEE LaTeX Source (.tex)** | [`docs/paper.tex`](docs/paper.tex) | Overleaf/IEEEtran publication template ready for submission |
 | **Complete College Project Report** | [`docs/COLLEGE_PROJECT_REPORT.md`](docs/COLLEGE_PROJECT_REPORT.md) | Formal 6-Chapter Academic Dissertation / Thesis |
-| **Printable Report (A4 / PDF)** | [`docs/report.html`](docs/report.html) | Open in browser & press `Ctrl + P` to save as formal PDF |
+| **Printable Report (A4 / PDF)** | [`docs/report.html`](docs/report.html) / [`NVV_RAVI_KIRAN_24ME5A4605_PROJECT_REPORT.pdf`](NVV_RAVI_KIRAN_24ME5A4605_PROJECT_REPORT.pdf) | Formal 60-page bound dissertation PDF |
 | **Project Defense Slide Deck** | [`docs/presentation.html`](docs/presentation.html) | Interactive 20-slide browser presentation (Press `F` for fullscreen, `S` for speaker notes) |
 | **Presentation Notes & Script** | [`docs/PROJECT_PRESENTATION.md`](docs/PROJECT_PRESENTATION.md) | Slide-by-slide word-for-word spoken defense scripts |
 | **Viva-Voce Preparation Guide** | [`docs/VIVA_VOCE_PREPARATION_GUIDE.md`](docs/VIVA_VOCE_PREPARATION_GUIDE.md) | Top 25 toughest examiner questions with model answers |

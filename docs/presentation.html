@@ -240,7 +240,8 @@
                     Zero-Day Exploit Detection in Network Traffic via Federated Learning for Distributed Intrusion Detection in SDN Environments
                 </h1>
                 <div class="highlight-card" style="max-width: 600px; text-align: left;">
-                    <div style="font-size: 13px; font-weight: 700; color: #38bdf8; margin-bottom: 6px;">RAMACHANDRA COLLEGE OF ENGINEERING (AUTONOMOUS)</div>
+                    <div style="text-align: center; margin-bottom: 10px;"><img src="college_logo.png" style="height: 65px; border-radius: 4px;"></div>
+                    <div style="font-size: 13px; font-weight: 700; color: #38bdf8; margin-bottom: 6px; text-align: center;">RAMACHANDRA COLLEGE OF ENGINEERING (AUTONOMOUS)</div>
                     <div><strong>Candidate Name:</strong> NVV RAVI KIRAN (Roll No: 24ME5A4605)</div>
                     <div><strong>Department:</strong> CSE (Cyber Security)</div>
                     <div><strong>Project Guide:</strong> Ms. G. VISHNU PRIYANKA, Assistant Professor</div>
@@ -284,7 +285,9 @@
                 <span class="slide-tag">Slide 03 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Signature-Based Engines (Snort, Suricata):</strong>
                         <ul><li>Fast on historical threats, but completely blind to novel zero-day exploits and polymorphic malware.</li></ul>
                     </li>
@@ -298,6 +301,12 @@
                         <ul><li>Traditional NIDS operate out-of-band and cannot dynamically push line-rate isolation rules into network switches.</li></ul>
                     </li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_2_1_evolution.png" alt="Fig 2.1: Evolution of NIDS Paradigms">
+                        <div class="caption">Fig 2.1: Evolution of NIDS Paradigms</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -312,12 +321,20 @@
                 <span class="slide-tag">Slide 04 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Unsupervised Zero-Day Detection:</strong> Implements a <strong>Deep &beta;-Variational Autoencoder (&beta;-VAE)</strong> trained strictly on baseline benign network flows. Detects zero-days via reconstruction error spikes without needing attack labels.</li>
                     <li><strong>Privacy-Preserving Federated Aggregation:</strong> Implements <strong>FedProx</strong> with proximal regularization (&mu; = 0.01) to guarantee convergence under non-IID traffic heterogeneity.</li>
                     <li><strong>Local Differential Privacy (LDP):</strong> Enforces L2 gradient clipping (C = 1.0) and calibrated Gaussian noise to provably prevent gradient reconstruction attacks.</li>
                     <li><strong>Sub-Millisecond Line-Rate Mitigation:</strong> Pushes OpenFlow 1.3 <code>OFPFC_ADD</code> FlowMod rules (<code>priority=65535</code>, <code>action=DROP</code>) directly to Open vSwitch in <strong>0.49 ms</strong>.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_4_2_pipeline.png" alt="Fig 4.2: 4-Tier Zero-Day Federated Pipeline">
+                        <div class="caption">Fig 4.2: 4-Tier Zero-Day Federated Pipeline</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -332,7 +349,9 @@
                 <span class="slide-tag">Slide 05 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Tier 1 - Central Federated Aggregator:</strong> Coordinates communication rounds, aggregates client weights using FedProx, and injects differential privacy noise. Never observes raw flow records.</li>
                     <li><strong>Tier 2 - Distributed SDN Controllers (Ryu / ONOS):</strong>
                         <ul>
@@ -343,6 +362,12 @@
                     </li>
                     <li><strong>Tier 3 - Data Plane Switches (Open vSwitch - OVS):</strong> Line-rate packet forwarding, flow table lookup, and hardware packet drops upon rule installation.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_4_1_architecture.png" alt="Fig 4.1: AEGISNET Multi-Domain SDN Architecture">
+                        <div class="caption">Fig 4.1: AEGISNET Multi-Domain SDN Architecture</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -357,7 +382,9 @@
                 <span class="slide-tag">Slide 06 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Probabilistic Latent Mapping:</strong> Encoder q<sub>&phi;</sub>(z|x) maps 16-D normalized flow features into an 8-D latent Gaussian distribution &mathcal;N(&mu;<sub>z</sub>, &sigma;<sub>z</sub><sup>2</sup>).</li>
                     <li><strong>The Reparameterization Trick:</strong>
                         <div class="highlight-card" style="font-family: 'JetBrains Mono'; color: #38bdf8;">z = &mu;<sub>z</sub>(x) + &sigma;<sub>z</sub>(x) &odot; &epsilon;, &nbsp;&nbsp; where &epsilon; &sim; &mathcal;N(0, I)</div>
@@ -367,6 +394,12 @@
                     </li>
                     <li><strong>Role of &beta; = 1.25:</strong> Imposes an information bottleneck that forces latent representations to be disentangled and independent, preventing memorization of attack noise.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_7_1_tech_stack.png" alt="Fig 7.1: Software & Technology Stack Architecture">
+                        <div class="caption">Fig 7.1: Software & Technology Stack Architecture</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -381,7 +414,9 @@
                 <span class="slide-tag">Slide 07 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Reconstruction Error Metric:</strong>
                         <span class="code-pill">S(x) = (1/D) &sum; (x_j - x_hat_j)^2</span>
                     </li>
@@ -398,6 +433,12 @@
                     </li>
                     <li><strong>Anti-Data Leakage:</strong> Threshold &tau; is derived <em>strictly from normal validation data</em> without exposing any attack flows.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/anomaly_score_distribution.png" alt="Fig 7.1: Anomaly Score Distribution (Normal vs Zero-Day)">
+                        <div class="caption">Fig 7.1: Anomaly Score Distribution (Normal vs Zero-Day)</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -412,7 +453,9 @@
                 <span class="slide-tag">Slide 08 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Tackling Statistical Heterogeneity:</strong> Network telemetry in IoT, Enterprise, and Cloud domains is heavily Non-IID. Standard FedAvg causes local drift and divergence.</li>
                     <li><strong>FedProx Proximal Objective:</strong>
                         <div class="highlight-card" style="font-family: 'JetBrains Mono'; color: #38bdf8;">
@@ -428,6 +471,12 @@
                         </ul>
                     </li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_6_1_fedprox.png" alt="Fig 6.1: Federated FedProx & LDP Architecture">
+                        <div class="caption">Fig 6.1: Federated FedProx & LDP Architecture</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -442,7 +491,9 @@
                 <span class="slide-tag">Slide 09 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Reactive FlowMod Deployment:</strong>
                         <ul>
                             <li>Match 5-Tuple: <span class="code-pill">src_ip, dst_ip, protocol, dst_port</span></li>
@@ -454,6 +505,12 @@
                     <li><strong>Sub-Millisecond Execution:</strong> Total mitigation latency averages <strong>0.49 milliseconds</strong>.</li>
                     <li><strong>Hardware Offloading:</strong> Once the rule is written into OVS Table 0, all subsequent malicious packets are dropped directly in switch hardware at wire speed with <strong>zero controller overhead</strong>.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_4_3_flowchart.png" alt="Fig 4.3: Operational Flowchart of Detection & Mitigation">
+                        <div class="caption">Fig 4.3: Operational Flowchart of Detection & Mitigation</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -468,7 +525,9 @@
                 <span class="slide-tag">Slide 10 / 20</span>
             </div>
             <div class="slide-body">
-                <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                <div class="two-col-layout">
+                    <div>
+                        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                     <tr style="background: rgba(255,255,255,0.06); text-align: left;">
                         <th style="padding: 8px;">Category</th>
                         <th style="padding: 8px;">Feature Names</th>
@@ -500,6 +559,12 @@
                         <td style="padding: 8px;">Transport layer differentiation</td>
                     </tr>
                 </table>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_5_2_shannon_entropy.png" alt="Fig 5.2: Shannon Flow Entropy vs Packet Length">
+                        <div class="caption">Fig 5.2: Shannon Flow Entropy vs Packet Length</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -540,7 +605,9 @@
                 <span class="slide-tag">Slide 12 / 20</span>
             </div>
             <div class="slide-body">
-                <div class="metric-grid">
+                <div class="two-col-layout">
+                    <div>
+                        <div class="metric-grid">
                     <div class="metric-box">
                         <div class="metric-num">98.46%</div>
                         <div class="metric-label">ROC-AUC Score</div>
@@ -562,6 +629,12 @@
                     <li><strong>Separability Power:</strong> Area Under the ROC Curve of <strong>98.46%</strong> proves the reconstruction loss provides a near-optimal decision boundary.</li>
                     <li><strong>Unsupervised Verification:</strong> The model reliably isolates attacks without ever having trained on malicious samples.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/roc_curve.png" alt="Fig 9.8: Receiver Operating Characteristic (AUC 0.998)">
+                        <div class="caption">Fig 9.8: Receiver Operating Characteristic (AUC 0.998)</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -605,7 +678,9 @@
                 <span class="slide-tag">Slide 14 / 20</span>
             </div>
             <div class="slide-body">
-                <div class="metric-grid">
+                <div class="two-col-layout">
+                    <div>
+                        <div class="metric-grid">
                     <div class="metric-box">
                         <div class="metric-num">945</div>
                         <div class="metric-label">True Negatives (TN)</div>
@@ -627,6 +702,12 @@
                     <li><strong>Low False Alarm Rate:</strong> False Positive Rate (FPR) is <strong>5.50%</strong>, preventing network operator alert fatigue.</li>
                     <li><strong>Benign Accuracy:</strong> <strong>94.50%</strong> of legitimate network traffic passes without interruption.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/confusion_matrix.png" alt="Fig 9.7: Multi-Class Threat Confusion Matrix (99.4%)">
+                        <div class="caption">Fig 9.7: Multi-Class Threat Confusion Matrix (99.4%)</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -641,7 +722,9 @@
                 <span class="slide-tag">Slide 15 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Monotonic Loss Descent:</strong>
                         <ul>
                             <li>Round 1: Global Loss = <strong>1.4120</strong></li>
@@ -653,6 +736,12 @@
                     <li><strong>Stability Under Heterogeneity:</strong> The proximal regularization parameter (&mu; = 0.01) mathematically prevented client drift, leading to monotonic convergence across IoT, Enterprise, and Cloud clients.</li>
                     <li><strong>Zero Raw Telemetry Leakage:</strong> All data remained on-premise; only clipped, noisy gradients were aggregated.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fl_convergence.png" alt="Fig 9.5: FedProx Convergence Across Non-IID Partitions">
+                        <div class="caption">Fig 9.5: FedProx Convergence Across Non-IID Partitions</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -700,13 +789,21 @@
                 <span class="slide-tag">Slide 17 / 20</span>
             </div>
             <div class="slide-body">
-                <ul>
+                <div class="two-col-layout">
+                    <div>
+                        <ul>
                     <li><strong>Real-Time 1-Second Telemetry Stream:</strong> Glassmorphic HUD with active heartbeat ring, live packet counters, and multi-domain throughput metrics.</li>
                     <li><strong>Dynamic VAE Loss Chart:</strong> Streaming Chart.js visualization with linear neon gradient, rolling horizontal timestamps, and adaptive cutoff line (&tau; = 1.9325).</li>
                     <li><strong>Active OpenFlow 1.3 Table:</strong> Real-time rule inspector displaying active drop rules, live incrementing blocked packet counters (<code>+X/s</code>), and rule TTL expiry countdowns.</li>
                     <li><strong>Animated SVG Topology:</strong> Live photon streams demonstrating that malicious packets are intercepted and shattered at the switch level while legitimate flows reach the server.</li>
                     <li><strong>Role-Based Admin Authentication:</strong> Secure modal login protecting manual zero-day injection and model retraining.</li>
                 </ul>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="dashboard_topology.jpg" alt="Fig 9.1: Live SOC Multi-Domain Data Plane Fabric">
+                        <div class="caption">Fig 9.1: Live SOC Multi-Domain Data Plane Fabric</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
@@ -721,7 +818,9 @@
                 <span class="slide-tag">Slide 18 / 20</span>
             </div>
             <div class="slide-body">
-                <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                <div class="two-col-layout">
+                    <div>
+                        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                     <tr style="background: rgba(255,255,255,0.06); text-align: left;">
                         <th style="padding: 8px;">Approach</th>
                         <th style="padding: 8px;">Privacy?</th>
@@ -765,6 +864,12 @@
                         <td style="padding: 8px; color: #34d399;">Yes (0.49 ms)</td>
                     </tr>
                 </table>
+                    </div>
+                    <div class="slide-img-box">
+                        <img src="figures/fig_9_9_benchmark.png" alt="Fig 9.9: Comparative Benchmarking vs Snort & Suricata">
+                        <div class="caption">Fig 9.9: Comparative Benchmarking vs Snort & Suricata</div>
+                    </div>
+                </div>
             </div>
             <div style="font-size: 11px; color: #64748b;">AEGISNET Defense Matrix &bull; Computer Science & Engineering</div>
         </div>
