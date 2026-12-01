@@ -1,0 +1,185 @@
+"""
+Integration & API Test Suite for the AEGISNET FastAPI Backend.
+Tests health checks, HMAC Bearer authentication, RBAC, 4-tier defense pipeline,
+Shannon port entropy triage, custom 16-feature flow scoring, OpenFlow rule lifecycle,
+Federated Learning round synchronization, SQLite WAL audit trails, and WebSocket telemetry.
+"""
+
+import os
+import json
+import tempfile
+import unittest
+from fastapi.testclient import TestClient
+
+import backend.main as backend_main
+from backend.engine import AegisNetEngine
+
+
+class TestAegisNetBackendAPI(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        db_file = os.path.join(cls._tmp_dir.name, "test_aegisnet.db")
+        os.environ["AEGISNET_DB_PATH"] = db_file
+        backend_main._engine_instance = AegisNetEngine(
+            db_path=db_file,
+            samples_per_client=200,
+            warmup_rounds=2,
+        )
+        cls.client = TestClient(backend_main.app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        backend_main._engine_instance = None
+        cls._tmp_dir.cleanup()
+
+    def _get_admin_headers(self):
+        res = self.client.post("/api/login", json={"username": "admin", "password": "admin"})
+        self.assertEqual(res.status_code, 200)
+        token = res.json()["token"]
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_health_and_dashboard(self):
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["status"], "healthy")
+        self.assertIn("wal", data["database"].lower())
+        self.assertGreaterEqual(data["fl_round"], 2)
+
+        dash = self.client.get("/")
+        self.assertEqual(dash.status_code, 200)
+        self.assertIn("AegisNet", dash.text)
+
+    def test_authentication_and_rbac(self):
+        # Invalid credentials
+        bad = self.client.post("/api/login", json={"username": "admin", "password": "wrong"})
+        self.assertEqual(bad.status_code, 401)
+        self.assertFalse(bad.json()["success"])
+
+        # Valid admin login + /api/auth/me
+        headers = self._get_admin_headers()
+        me = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["role"], "SDN_ROOT_ADMIN")
+
+        # Analyst cannot delete specific OpenFlow rule
+        analyst_login = self.client.post("/api/login", json={"username": "analyst", "password": "analyst"})
+        self.assertEqual(analyst_login.status_code, 200)
+        analyst_headers = {"Authorization": f"Bearer {analyst_login.json()['token']}"}
+        del_res = self.client.delete("/api/rules/nonexistent_rule", headers=analyst_headers)
+        self.assertEqual(del_res.status_code, 403)
+
+    def test_shannon_entropy_endpoint(self):
+        # Bulk transfer (single port, large packets)
+        bulk = self.client.post(
+            "/api/entropy/analyze",
+            json={"ports": [5432] * 25, "total_bytes": 35000.0, "total_packets": 25},
+        )
+        self.assertEqual(bulk.status_code, 200)
+        self.assertEqual(bulk.json()["classification"], "BULK_WHITELIST")
+        self.assertEqual(bulk.json()["entropy"], 0.0)
+
+        # Port scan (many distinct ports)
+        scan = self.client.post(
+            "/api/entropy/analyze",
+            json={"ports": list(range(20, 45)), "total_bytes": 1600.0, "total_packets": 25},
+        )
+        self.assertEqual(scan.status_code, 200)
+        self.assertEqual(scan.json()["classification"], "PORT_SCAN_ALERT")
+        self.assertGreater(scan.json()["entropy"], 3.5)
+
+    def test_inject_traffic_and_rule_mitigation_lifecycle(self):
+        # Clear state first
+        self.client.post("/api/clear_rules")
+
+        # 1. Inject benign bulk backup (should whitelist at Tier 2)
+        b_res = self.client.post("/api/inject_traffic", json={"type": "bulk_backup", "domain": 2})
+        self.assertEqual(b_res.status_code, 200)
+        b_data = b_res.json()
+        self.assertFalse(b_data["is_anomaly"])
+        self.assertEqual(b_data["data_plane_action"], "FORWARD")
+        self.assertIn("Shannon", b_data["tier_resolved"])
+
+        # 2. Inject zero-day exploit (should be flagged & blocked with OpenFlow rule)
+        z_res = self.client.post("/api/inject_traffic", json={"type": "zeroday_slowloris", "domain": 1})
+        self.assertEqual(z_res.status_code, 200)
+        z_data = z_res.json()
+        self.assertTrue(z_data["is_anomaly"])
+        self.assertTrue(z_data["mitigation_applied"])
+        self.assertEqual(z_data["data_plane_action"], "DROP")
+        rule_id = z_data["rule_id"]
+        self.assertIsNotNone(rule_id)
+
+        # 3. Verify rule appears in /api/rules
+        rules_res = self.client.get("/api/rules")
+        self.assertEqual(rules_res.status_code, 200)
+        rule_ids = [r["rule_id"] for r in rules_res.json()]
+        self.assertIn(rule_id, rule_ids)
+
+        # 4. Admin can delete that specific rule
+        headers = self._get_admin_headers()
+        del_res = self.client.delete(f"/api/rules/{rule_id}", headers=headers)
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(del_res.json()["status"], "deleted")
+
+        # 5. History persisted in SQLite
+        hist_res = self.client.get("/api/history?limit=10")
+        self.assertEqual(hist_res.status_code, 200)
+        self.assertGreaterEqual(len(hist_res.json()), 2)
+
+    def test_custom_flow_analysis(self):
+        # Invalid vector length -> HTTP 422
+        bad = self.client.post("/api/analyze_flow", json={"features": [1.0, 2.0, 3.0]})
+        self.assertEqual(bad.status_code, 422)
+
+        # Valid 16-dim extreme anomaly vector
+        extreme_vec = [0.5, 500.0, 1.0, 32000.0, 40.0, 64000.0, 1000.0, 0.001, 0.0001, 0.99, 0.0, 0.4, 0.01, 10000.0, 20.0, 0.002]
+        ok = self.client.post(
+            "/api/analyze_flow",
+            json={
+                "features": extreme_vec,
+                "domain_id": 3,
+                "src_ip": "192.0.2.88",
+                "dst_ip": "172.16.3.10",
+                "protocol": "TCP",
+                "dst_port": 443,
+            },
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.json()["is_anomaly"])
+        self.assertEqual(ok.json()["data_plane_action"], "DROP")
+
+    def test_federated_round_and_metrics(self):
+        before = self.client.get("/api/status").json()["fl_round"]
+        train_res = self.client.post("/api/train_round")
+        self.assertEqual(train_res.status_code, 200)
+        t_data = train_res.json()
+        self.assertEqual(t_data["round"], before + 1)
+        self.assertGreater(t_data["threshold"], 0.0)
+
+        fed_metrics = self.client.get("/api/federated/metrics")
+        self.assertEqual(fed_metrics.status_code, 200)
+        self.assertEqual(fed_metrics.json()["aggregation_method"], "fedprox")
+        self.assertEqual(fed_metrics.json()["current_round"], before + 1)
+
+    def test_websocket_telemetry_stream(self):
+        with self.client.websocket_connect("/ws/telemetry") as ws:
+            initial = json.loads(ws.receive_text())
+            self.assertEqual(initial["type"], "status_snapshot")
+            self.assertIn("fl_round", initial["data"])
+
+            ws.send_text("ping")
+            pong = json.loads(ws.receive_text())
+            self.assertEqual(pong["type"], "pong")
+
+    def test_audit_logs(self):
+        res = self.client.get("/api/audit?limit=20")
+        self.assertEqual(res.status_code, 200)
+        self.assertGreater(len(res.json()), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

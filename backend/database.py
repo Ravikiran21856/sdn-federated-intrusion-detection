@@ -1,0 +1,287 @@
+"""
+SQLite WAL Persistence Layer for AEGISNET.
+Stores telemetry events, OpenFlow mitigation rules, Federated Learning round history, and audit trails.
+"""
+
+import os
+import json
+import time
+import sqlite3
+import threading
+from contextlib import contextmanager
+from typing import List, Dict, Any, Optional
+
+from config import OUTPUT_DIR
+
+DEFAULT_DB_PATH = os.path.join(OUTPUT_DIR, "aegisnet.db")
+
+
+class AegisDatabase:
+    """
+    Thread-safe SQLite database with Write-Ahead Logging (WAL) enabled for concurrent
+    high-frequency telemetry reads/writes.
+    """
+
+    def __init__(self, db_path: str = DEFAULT_DB_PATH):
+        self.db_path = db_path
+        if db_path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self._lock = threading.RLock()
+        self._persistent_conn = sqlite3.connect(db_path, check_same_thread=False) if db_path == ":memory:" else None
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self):
+        with self._lock:
+            if self._persistent_conn is not None:
+                conn = self._persistent_conn
+                conn.row_factory = sqlite3.Row
+                try:
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            else:
+                conn = sqlite3.connect(self.db_path, timeout=15.0, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    conn.execute("PRAGMA synchronous=NORMAL;")
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+
+    def _init_schema(self):
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS flow_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    domain_id INTEGER NOT NULL,
+                    switch_name TEXT NOT NULL,
+                    traffic_type TEXT NOT NULL,
+                    src_ip TEXT NOT NULL,
+                    dst_ip TEXT NOT NULL,
+                    dst_port INTEGER NOT NULL,
+                    protocol TEXT NOT NULL DEFAULT 'TCP',
+                    anomaly_score REAL NOT NULL,
+                    threshold REAL NOT NULL,
+                    entropy REAL NOT NULL DEFAULT 0.0,
+                    tier_resolved TEXT NOT NULL DEFAULT 'Tier 3 (Beta-VAE)',
+                    is_anomaly INTEGER NOT NULL,
+                    mitigation_applied INTEGER NOT NULL,
+                    rule_id TEXT,
+                    data_plane_action TEXT NOT NULL,
+                    latency_ms REAL NOT NULL,
+                    created_epoch REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS openflow_rules (
+                    rule_id TEXT PRIMARY KEY,
+                    switch_name TEXT NOT NULL,
+                    priority INTEGER NOT NULL,
+                    match_json TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    packet_count INTEGER NOT NULL DEFAULT 0,
+                    byte_count INTEGER NOT NULL DEFAULT 0,
+                    ttl INTEGER NOT NULL DEFAULT 300,
+                    created_at TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1
+                );
+
+                CREATE TABLE IF NOT EXISTS fl_rounds (
+                    round_num INTEGER PRIMARY KEY,
+                    avg_client_loss REAL NOT NULL,
+                    client_losses_json TEXT NOT NULL,
+                    calibrated_threshold REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    details TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_flow_events_domain ON flow_events(domain_id);
+                CREATE INDEX IF NOT EXISTS idx_flow_events_epoch ON flow_events(created_epoch DESC);
+                CREATE INDEX IF NOT EXISTS idx_rules_active ON openflow_rules(active);
+                """
+            )
+
+    def record_flow_event(self, event: Dict[str, Any]) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO flow_events (
+                    timestamp, domain_id, switch_name, traffic_type,
+                    src_ip, dst_ip, dst_port, protocol,
+                    anomaly_score, threshold, entropy, tier_resolved,
+                    is_anomaly, mitigation_applied, rule_id,
+                    data_plane_action, latency_ms, created_epoch
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event["timestamp"],
+                    event["domain_id"],
+                    event["switch_name"],
+                    event["traffic_type"],
+                    event["src_ip"],
+                    event["dst_ip"],
+                    event["dst_port"],
+                    event.get("protocol", "TCP"),
+                    event["anomaly_score"],
+                    event["threshold"],
+                    event.get("entropy", 0.0),
+                    event.get("tier_resolved", "Tier 3 (Beta-VAE)"),
+                    1 if event["is_anomaly"] else 0,
+                    1 if event["mitigation_applied"] else 0,
+                    event.get("rule_id"),
+                    event["data_plane_action"],
+                    event["latency_ms"],
+                    time.time(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_flow_events(
+        self,
+        limit: int = 100,
+        domain_id: Optional[int] = None,
+        anomalies_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM flow_events WHERE 1=1"
+        params: List[Any] = []
+        if domain_id is not None:
+            query += " AND domain_id = ?"
+            params.append(domain_id)
+        if anomalies_only:
+            query += " AND is_anomaly = 1"
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            results = []
+            for row in rows:
+                results.append(
+                    {
+                        "id": row["id"],
+                        "timestamp": row["timestamp"],
+                        "domain_id": row["domain_id"],
+                        "switch_name": row["switch_name"],
+                        "traffic_type": row["traffic_type"],
+                        "src_ip": row["src_ip"],
+                        "dst_ip": row["dst_ip"],
+                        "dst_port": row["dst_port"],
+                        "protocol": row["protocol"],
+                        "anomaly_score": row["anomaly_score"],
+                        "threshold": row["threshold"],
+                        "entropy": row["entropy"],
+                        "tier_resolved": row["tier_resolved"],
+                        "is_anomaly": bool(row["is_anomaly"]),
+                        "mitigation_applied": bool(row["mitigation_applied"]),
+                        "rule_id": row["rule_id"],
+                        "data_plane_action": row["data_plane_action"],
+                        "latency_ms": row["latency_ms"],
+                    }
+                )
+            return results
+
+    def upsert_openflow_rule(self, rule_dict: Dict[str, Any]):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO openflow_rules (
+                    rule_id, switch_name, priority, match_json, action,
+                    packet_count, byte_count, ttl, created_at, active
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    packet_count = excluded.packet_count,
+                    byte_count = excluded.byte_count,
+                    ttl = excluded.ttl,
+                    active = 1
+                """,
+                (
+                    rule_dict["rule_id"],
+                    rule_dict["switch"],
+                    rule_dict["priority"],
+                    json.dumps(rule_dict["match"]),
+                    rule_dict["action"],
+                    rule_dict["packet_count"],
+                    rule_dict["byte_count"],
+                    rule_dict.get("ttl", 300),
+                    rule_dict["created_at"],
+                ),
+            )
+
+    def deactivate_rule(self, rule_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE openflow_rules SET active = 0 WHERE rule_id = ? AND active = 1",
+                (rule_id,),
+            )
+            return cur.rowcount > 0
+
+    def clear_all_rules(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE openflow_rules SET active = 0 WHERE active = 1")
+            return cur.rowcount
+
+    def record_fl_round(
+        self,
+        round_num: int,
+        avg_loss: float,
+        client_losses: List[float],
+        threshold: float,
+    ):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO fl_rounds (round_num, avg_client_loss, client_losses_json, calibrated_threshold, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(round_num) DO UPDATE SET
+                    avg_client_loss = excluded.avg_client_loss,
+                    client_losses_json = excluded.client_losses_json,
+                    calibrated_threshold = excluded.calibrated_threshold
+                """,
+                (
+                    round_num,
+                    avg_loss,
+                    json.dumps(client_losses),
+                    threshold,
+                    time.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+
+    def record_audit_log(self, actor: str, action: str, target: str, details: str):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (timestamp, actor, action, target, details)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (time.strftime("%Y-%m-%d %H:%M:%S"), actor, action, target, details),
+            )
+
+    def get_audit_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, timestamp, actor, action, target, details FROM audit_logs ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_journal_mode(self) -> str:
+        with self._connect() as conn:
+            row = conn.execute("PRAGMA journal_mode;").fetchone()
+            return str(row[0]) if row else "unknown"

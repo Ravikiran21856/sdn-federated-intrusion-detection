@@ -68,3 +68,8 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 .DS_Store
+
+# SQLite WAL database files
+*.db
+*.db-wal
+*.db-shm

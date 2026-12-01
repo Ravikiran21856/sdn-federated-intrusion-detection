@@ -35,14 +35,26 @@ def check_environment():
         print(f"    [OK] PyTorch {torch.__version__} (CUDA Available: {torch.cuda.is_available()})")
         print(f"    [OK] NumPy {numpy.__version__}")
         print(f"    [OK] Scikit-Learn {sklearn.__version__}")
+        try:
+            import fastapi
+            import uvicorn
+            print(f"    [OK] FastAPI {fastapi.__version__} + Uvicorn {uvicorn.__version__}")
+        except ImportError:
+            print("    [i] FastAPI/Uvicorn not found; falling back to stdlib HTTP server.")
         return True
     except ImportError as e:
         print(f"    [!] Missing dependency: {e}")
-        print("    [!] Run: pip install torch numpy scikit-learn matplotlib joblib")
+        print("    [!] Run: pip install -r requirements.txt")
         return False
 
 def start_server_daemon(port=8080):
-    script_path = os.path.join(os.path.dirname(__file__), "web", "app.py")
+    root_dir = os.path.dirname(__file__)
+    try:
+        import fastapi
+        import uvicorn
+        script_path = os.path.join(root_dir, "backend", "main.py")
+    except ImportError:
+        script_path = os.path.join(root_dir, "web", "app.py")
     cmd = [sys.executable, script_path, str(port)]
     process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return process

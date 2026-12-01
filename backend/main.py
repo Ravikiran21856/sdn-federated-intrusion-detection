@@ -1,0 +1,333 @@
+"""
+AEGISNET Production FastAPI Backend Application.
+Provides REST API endpoints, HMAC Bearer Token Auth, SQLite WAL Telemetry Persistence,
+real-time WebSocket streaming, and serves the Glassmorphism SOC Web Console.
+"""
+
+import os
+import sys
+import json
+import time
+from contextlib import asynccontextmanager
+from typing import List, Optional, Set
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from backend import __version__
+from backend.engine import AegisNetEngine
+from backend.database import DEFAULT_DB_PATH
+from backend.auth import (
+    authenticate_user,
+    create_access_token,
+    get_optional_user,
+    require_authenticated_user,
+    require_admin_user,
+)
+from backend.schemas import (
+    LoginRequest,
+    LoginResponse,
+    UserInfo,
+    InjectTrafficRequest,
+    CustomFlowAnalyzeRequest,
+    FlowEventResponse,
+    SystemStatusResponse,
+    FlowRuleResponse,
+    TrainRoundResponse,
+    ClearRulesResponse,
+    DeleteRuleResponse,
+    EntropyAnalyzeRequest,
+    EntropyAnalyzeResponse,
+    FederatedMetricsResponse,
+    AuditLogEntry,
+    HealthResponse,
+)
+
+
+class TelemetryConnectionManager:
+    """Manages active WebSocket SOC telemetry subscribers."""
+
+    def __init__(self):
+        self.active_connections: Set[WebSocket] = set()
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.add(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.discard(websocket)
+
+    async def broadcast(self, message: dict):
+        stale = []
+        payload = json.dumps(message)
+        for conn in list(self.active_connections):
+            try:
+                await conn.send_text(payload)
+            except Exception:
+                stale.append(conn)
+        for conn in stale:
+            self.active_connections.discard(conn)
+
+
+ws_manager = TelemetryConnectionManager()
+_engine_instance: Optional[AegisNetEngine] = None
+
+
+def get_engine() -> AegisNetEngine:
+    global _engine_instance
+    if _engine_instance is None:
+        db_path = os.environ.get("AEGISNET_DB_PATH", DEFAULT_DB_PATH)
+        _engine_instance = AegisNetEngine(db_path=db_path)
+    return _engine_instance
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Initialize engine cleanly on startup
+    get_engine()
+    yield
+    # Clean shutdown
+
+
+app = FastAPI(
+    title="AEGISNET SDN Federated IDS API",
+    description=(
+        "Backend control plane for Zero-Day Exploit Detection in SDN Environments via "
+        "Federated Beta-VAE, Shannon Port Entropy, and OpenFlow 1.3 Reactive Mitigation."
+    ),
+    version=__version__,
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount figures & output folders if present
+figures_dir = os.path.join(ROOT_DIR, "docs", "figures")
+if os.path.isdir(figures_dir):
+    app.mount("/figures", StaticFiles(directory=figures_dir), name="figures")
+
+output_dir = os.path.join(ROOT_DIR, "output")
+if os.path.isdir(output_dir):
+    app.mount("/output", StaticFiles(directory=output_dir), name="output")
+
+
+# ---------------------------------------------------------------------------
+# Frontend Static Entrypoints
+# ---------------------------------------------------------------------------
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+async def serve_dashboard():
+    web_index = os.path.join(ROOT_DIR, "web", "index.html")
+    if os.path.exists(web_index):
+        return FileResponse(web_index)
+    root_index = os.path.join(ROOT_DIR, "index.html")
+    if os.path.exists(root_index):
+        return FileResponse(root_index)
+    raise HTTPException(status_code=404, detail="Dashboard index.html not found")
+
+
+# ---------------------------------------------------------------------------
+# Health & Auth Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/health", response_model=HealthResponse, tags=["System"])
+def health_check():
+    eng = get_engine()
+    return HealthResponse(
+        status="healthy",
+        version=__version__,
+        device=eng.device.upper(),
+        database=f"sqlite ({eng.db.get_journal_mode()})",
+        fl_round=eng.current_round,
+        threshold=round(float(eng.threshold), 4),
+        uptime_sec=round(time.time() - eng.start_time, 2),
+        active_ws_clients=len(ws_manager.active_connections),
+    )
+
+
+@app.post("/api/login", response_model=LoginResponse, tags=["Authentication"])
+def login(req: LoginRequest):
+    eng = get_engine()
+    user = authenticate_user(req.username, req.password)
+    if not user:
+        eng.db.record_audit_log(req.username, "LOGIN_FAILED", "AUTH", "Invalid credentials supplied")
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={
+                "success": False,
+                "error": "Invalid username or password. Use admin / admin.",
+            },
+        )
+
+    token = create_access_token(user)
+    eng.db.record_audit_log(user.username, "LOGIN_SUCCESS", "AUTH", f"Role={user.role}")
+    return LoginResponse(
+        success=True,
+        token=token,
+        access_token=token,
+        token_type="bearer",
+        user=user.display_name,
+        role=user.role,
+        permissions=user.permissions,
+    )
+
+
+@app.get("/api/auth/me", response_model=UserInfo, tags=["Authentication"])
+def get_current_operator(user: UserInfo = Depends(require_authenticated_user)):
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Telemetry, Rules & Mitigation Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/status", response_model=SystemStatusResponse, tags=["Telemetry"])
+def get_system_status():
+    eng = get_engine()
+    return eng.get_status()
+
+
+@app.get("/api/rules", response_model=List[FlowRuleResponse], tags=["OpenFlow Rules"])
+def list_openflow_rules():
+    eng = get_engine()
+    return eng.get_all_rules()
+
+
+@app.delete("/api/rules/{rule_id}", response_model=DeleteRuleResponse, tags=["OpenFlow Rules"])
+def remove_openflow_rule(rule_id: str, admin: UserInfo = Depends(require_admin_user)):
+    eng = get_engine()
+    removed = eng.delete_rule(rule_id, actor=admin.username)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"OpenFlow rule '{rule_id}' not found")
+    return DeleteRuleResponse(status="deleted", rule_id=rule_id)
+
+
+@app.post("/api/clear_rules", response_model=ClearRulesResponse, tags=["OpenFlow Rules"])
+def clear_flow_tables(user: Optional[UserInfo] = Depends(get_optional_user)):
+    eng = get_engine()
+    actor = user.username if user else "dashboard_operator"
+    return eng.clear_flow_tables(actor=actor)
+
+
+@app.get("/api/history", response_model=List[FlowEventResponse], tags=["Telemetry"])
+def get_flow_history(
+    limit: int = Query(default=50, ge=1, le=500),
+    domain_id: Optional[int] = Query(default=None, ge=1, le=3),
+    anomalies_only: bool = Query(default=False),
+):
+    eng = get_engine()
+    return eng.db.get_flow_events(limit=limit, domain_id=domain_id, anomalies_only=anomalies_only)
+
+
+@app.post("/api/inject_traffic", response_model=FlowEventResponse, tags=["Detection Pipeline"])
+async def inject_traffic(
+    req: InjectTrafficRequest,
+    user: Optional[UserInfo] = Depends(get_optional_user),
+):
+    eng = get_engine()
+    actor = user.username if user else "stream_simulator"
+    event = eng.inject_traffic_flow(req.type, req.domain, actor=actor)
+    await ws_manager.broadcast({"type": "flow_event", "data": event})
+    return event
+
+
+@app.post("/api/analyze_flow", response_model=FlowEventResponse, tags=["Detection Pipeline"])
+async def analyze_custom_flow(
+    req: CustomFlowAnalyzeRequest,
+    user: Optional[UserInfo] = Depends(get_optional_user),
+):
+    eng = get_engine()
+    event = eng.analyze_custom_flow(
+        features=req.features,
+        domain_id=req.domain_id,
+        src_ip=req.src_ip,
+        dst_ip=req.dst_ip,
+        protocol=req.protocol,
+        dst_port=req.dst_port,
+        port_sequence=req.port_sequence,
+    )
+    await ws_manager.broadcast({"type": "flow_event", "data": event})
+    return event
+
+
+@app.post("/api/entropy/analyze", response_model=EntropyAnalyzeResponse, tags=["Detection Pipeline"])
+def analyze_port_entropy(req: EntropyAnalyzeRequest):
+    eng = get_engine()
+    return eng.entropy_analyzer.evaluate_flow(
+        ports=req.ports,
+        total_bytes=req.total_bytes,
+        total_packets=req.total_packets,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Federated Learning & Audit Endpoints
+# ---------------------------------------------------------------------------
+@app.post("/api/train_round", response_model=TrainRoundResponse, tags=["Federated Learning"])
+async def trigger_federated_round(user: Optional[UserInfo] = Depends(get_optional_user)):
+    eng = get_engine()
+    actor = user.username if user else "dashboard_operator"
+    res = eng.train_next_fl_round(actor=actor)
+    await ws_manager.broadcast({"type": "fl_round_completed", "data": res})
+    return res
+
+
+@app.get("/api/federated/metrics", response_model=FederatedMetricsResponse, tags=["Federated Learning"])
+def get_federated_metrics():
+    eng = get_engine()
+    return eng.get_federated_metrics()
+
+
+@app.get("/api/audit", response_model=List[AuditLogEntry], tags=["System"])
+def get_audit_logs(limit: int = Query(default=50, ge=1, le=200)):
+    eng = get_engine()
+    return eng.db.get_audit_logs(limit=limit)
+
+
+# ---------------------------------------------------------------------------
+# Real-Time WebSocket Telemetry Stream
+# ---------------------------------------------------------------------------
+@app.websocket("/ws/telemetry")
+async def websocket_telemetry(websocket: WebSocket):
+    await ws_manager.connect(websocket)
+    eng = get_engine()
+    try:
+        # Send immediate initial state snapshot
+        await websocket.send_text(
+            json.dumps({"type": "status_snapshot", "data": eng.get_status()})
+        )
+        while True:
+            # Keep alive and respond to client ping or status requests
+            msg = await websocket.receive_text()
+            if msg.strip().lower() == "ping":
+                await websocket.send_text(json.dumps({"type": "pong", "ts": time.time()}))
+            elif msg.strip().lower() == "status":
+                await websocket.send_text(
+                    json.dumps({"type": "status_snapshot", "data": eng.get_status()})
+                )
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
+    except Exception:
+        ws_manager.disconnect(websocket)
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8080):
+    import uvicorn
+
+    print(f"[*] Starting AEGISNET FastAPI Backend at http://{host}:{port}")
+    print(f"[*] Interactive API Docs (Swagger UI) at http://{host}:{port}/docs")
+    uvicorn.run("backend.main:app", host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    cli_port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
+    run_server(port=cli_port)
