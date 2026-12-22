@@ -346,15 +346,16 @@
                     Reset
                 </button>
 
-                <!-- Admin Authentication Section -->
+                <!-- Operator Authentication Section (Login / Signup / Session) -->
                 <div id="auth-container" class="flex items-center">
-                    <button onclick="openLoginModal()" id="btn-login-open" class="glass-btn bg-gradient-to-r from-cyan-600/70 to-indigo-600/70 hover:from-cyan-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 border-cyan-400/40">
-                        <span>🔐</span> <span>Admin Login</span>
+                    <button onclick="openLoginModal(null, 'login')" id="btn-login-open" class="glass-btn bg-gradient-to-r from-cyan-600/70 to-indigo-600/70 hover:from-cyan-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 border-cyan-400/40">
+                        <span>🔐</span> <span>Login / Sign Up</span>
                     </button>
                     <div id="admin-badge-logged" class="hidden flex items-center gap-2 bg-emerald-950/70 border border-emerald-500/50 px-3 py-1.5 rounded-xl shadow-inner backdrop-blur-md">
-                        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                        <span class="text-[11px] font-bold text-emerald-300 font-mono">ROOT ADMIN</span>
-                        <button onclick="logoutAdmin()" title="Logout" class="text-[10px] bg-white/10 hover:bg-rose-950 hover:text-rose-300 text-slate-300 px-2 py-1 rounded-lg ml-1 font-semibold transition border border-white/10">
+                        <span id="auth-role-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                        <span id="auth-user-display" class="text-[11px] font-bold text-white max-w-[110px] truncate">Administrator</span>
+                        <span id="auth-role-label" class="text-[10px] font-bold text-emerald-300 font-mono bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded">ADMIN</span>
+                        <button onclick="logoutAdmin()" title="Sign Out" class="text-[10px] bg-white/10 hover:bg-rose-950 hover:text-rose-300 text-slate-300 px-2 py-1 rounded-lg ml-0.5 font-semibold transition border border-white/10">
                             Logout
                         </button>
                     </div>
@@ -1683,59 +1684,241 @@
             renderRulesTable([]);
         }
 
-        // Admin Authentication State & Handlers
+        // Authentication State & Handlers (Login / Signup / Logout / Session Verify)
         let isAdmin = false;
+        let currentUser = null;
+        let authMode = 'login';
 
-        function checkAdminSession() {
-            if (localStorage.getItem('aegis_admin') === 'true') {
+        function setAuthNotice(msg, tone = 'error') {
+            const errDiv = document.getElementById('login-error');
+            const errText = document.getElementById('login-error-text');
+            const errIcon = document.getElementById('login-error-icon');
+            if (!msg) {
+                errDiv.classList.add('hidden');
+                return;
+            }
+            errText.innerText = msg;
+            if (tone === 'warn') {
+                errIcon.innerText = '⚠';
+                errDiv.className = "mb-4 p-3 rounded-xl bg-amber-950/70 border border-amber-500/50 text-amber-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-md";
+            } else if (tone === 'success') {
+                errIcon.innerText = '✔';
+                errDiv.className = "mb-4 p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-md";
+            } else {
+                errIcon.innerText = '✖';
+                errDiv.className = "mb-4 p-3 rounded-xl bg-rose-950/70 border border-rose-500/50 text-rose-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-md";
+            }
+            errDiv.classList.remove('hidden');
+        }
+
+        function saveSession(data) {
+            const userObj = {
+                username: data.username || (data.user || '').toLowerCase(),
+                display_name: data.user || data.display_name || data.username || 'Operator',
+                email: data.email || null,
+                role: data.role || 'SOC_ANALYST',
+                permissions: data.permissions || [],
+            };
+            currentUser = userObj;
+            isAdmin = userObj.role === 'SDN_ROOT_ADMIN' || userObj.permissions.includes('all');
+            localStorage.setItem('aegis_user', JSON.stringify(userObj));
+            localStorage.setItem('aegis_admin', isAdmin ? 'true' : 'false');
+            if (data.token) {
+                localStorage.setItem('aegis_token', data.token);
+            }
+            updateAuthUI();
+        }
+
+        function clearSession() {
+            currentUser = null;
+            isAdmin = false;
+            localStorage.removeItem('aegis_admin');
+            localStorage.removeItem('aegis_token');
+            localStorage.removeItem('aegis_user');
+            updateAuthUI();
+        }
+
+        async function checkAdminSession() {
+            const token = localStorage.getItem('aegis_token');
+            const cached = localStorage.getItem('aegis_user');
+            if (cached) {
+                try {
+                    const parsed = JSON.parse(cached);
+                    currentUser = parsed;
+                    isAdmin = parsed.role === 'SDN_ROOT_ADMIN' || (parsed.permissions || []).includes('all');
+                    updateAuthUI();
+                } catch (_) {}
+            } else if (localStorage.getItem('aegis_admin') === 'true') {
                 isAdmin = true;
                 updateAuthUI();
+            }
+
+            if (!token) return;
+            try {
+                const res = await fetch('/api/auth/me', {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                if (res.ok) {
+                    const me = await res.json();
+                    saveSession({
+                        token,
+                        username: me.username,
+                        email: me.email,
+                        user: me.display_name,
+                        role: me.role,
+                        permissions: me.permissions,
+                    });
+                } else if (res.status === 401) {
+                    clearSession();
+                }
+            } catch (_) {
+                // Offline / static demo mode — keep cached state
             }
         }
 
         function updateAuthUI() {
             const btnOpen = document.getElementById('btn-login-open');
             const badgeLogged = document.getElementById('admin-badge-logged');
-            if (isAdmin) {
+            const nameEl = document.getElementById('auth-user-display');
+            const roleEl = document.getElementById('auth-role-label');
+            const dotEl = document.getElementById('auth-role-dot');
+
+            if (currentUser || isAdmin) {
                 btnOpen.classList.add('hidden');
                 badgeLogged.classList.remove('hidden');
+                const displayName = currentUser ? currentUser.display_name : 'Administrator';
+                if (nameEl) nameEl.innerText = displayName;
+                if (isAdmin) {
+                    badgeLogged.className = "flex items-center gap-2 bg-emerald-950/70 border border-emerald-500/50 px-3 py-1.5 rounded-xl shadow-inner backdrop-blur-md";
+                    if (dotEl) dotEl.className = "w-2 h-2 rounded-full bg-emerald-400 animate-ping";
+                    if (roleEl) {
+                        roleEl.innerText = "ROOT ADMIN";
+                        roleEl.className = "text-[10px] font-bold text-emerald-300 font-mono bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded";
+                    }
+                } else {
+                    badgeLogged.className = "flex items-center gap-2 bg-cyan-950/70 border border-cyan-500/50 px-3 py-1.5 rounded-xl shadow-inner backdrop-blur-md";
+                    if (dotEl) dotEl.className = "w-2 h-2 rounded-full bg-cyan-400";
+                    if (roleEl) {
+                        roleEl.innerText = "SOC ANALYST";
+                        roleEl.className = "text-[10px] font-bold text-cyan-300 font-mono bg-cyan-500/15 border border-cyan-500/30 px-1.5 py-0.5 rounded";
+                    }
+                }
             } else {
                 btnOpen.classList.remove('hidden');
                 badgeLogged.classList.add('hidden');
             }
         }
 
-        function openLoginModal(msg) {
-            const modal = document.getElementById('login-modal');
-            const errDiv = document.getElementById('login-error');
-            const errText = document.getElementById('login-error-text');
+        function switchAuthTab(mode) {
+            authMode = mode === 'signup' ? 'signup' : 'login';
+            const loginForm = document.getElementById('admin-login-form');
+            const signupForm = document.getElementById('operator-signup-form');
+            const tabLogin = document.getElementById('tab-auth-login');
+            const tabSignup = document.getElementById('tab-auth-signup');
+            const titleEl = document.getElementById('auth-modal-title');
+            const subEl = document.getElementById('auth-modal-subtitle');
 
-            if (msg) {
-                errText.innerText = msg;
-                errDiv.classList.remove('hidden');
-                errDiv.className = "mb-4 p-3 rounded-xl bg-amber-950/70 border border-amber-500/50 text-amber-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-md";
+            setAuthNotice(null);
+            if (authMode === 'signup') {
+                loginForm.classList.add('hidden');
+                signupForm.classList.remove('hidden');
+                tabSignup.className = "flex-1 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-600/80 to-indigo-600/80 text-white shadow transition";
+                tabLogin.className = "flex-1 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition";
+                titleEl.innerText = "Create Operator Account";
+                subEl.innerText = "Register a persistent SOC Analyst account";
+                document.getElementById('signup-display-name').focus();
             } else {
-                errDiv.classList.add('hidden');
+                signupForm.classList.add('hidden');
+                loginForm.classList.remove('hidden');
+                tabLogin.className = "flex-1 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-600/80 to-indigo-600/80 text-white shadow transition";
+                tabSignup.className = "flex-1 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition";
+                titleEl.innerText = "AEGISNET Access Portal";
+                subEl.innerText = "Sign in with username or email";
+                document.getElementById('admin-username').focus();
             }
+        }
+
+        function togglePasswordField(inputId, btn) {
+            const el = document.getElementById(inputId);
+            if (!el) return;
+            if (el.type === 'password') {
+                el.type = 'text';
+                btn.innerText = '🙈';
+            } else {
+                el.type = 'password';
+                btn.innerText = '👁';
+            }
+        }
+
+        function updatePasswordStrength(pw) {
+            const bar = document.getElementById('signup-pw-bar');
+            const label = document.getElementById('signup-pw-label');
+            if (!bar || !label) return;
+            let score = 0;
+            if (pw.length >= 6) score++;
+            if (pw.length >= 10) score++;
+            if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+            if (/\d/.test(pw)) score++;
+            if (/[^A-Za-z0-9]/.test(pw)) score++;
+
+            if (!pw) {
+                bar.style.width = '0%';
+                label.innerText = 'Min 6 characters';
+                label.className = 'text-[10px] text-slate-400 font-mono';
+            } else if (score <= 2) {
+                bar.style.width = '33%';
+                bar.className = 'h-full rounded-full bg-rose-500 transition-all duration-300';
+                label.innerText = 'Weak';
+                label.className = 'text-[10px] text-rose-400 font-mono font-bold';
+            } else if (score <= 3) {
+                bar.style.width = '66%';
+                bar.className = 'h-full rounded-full bg-amber-400 transition-all duration-300';
+                label.innerText = 'Good';
+                label.className = 'text-[10px] text-amber-300 font-mono font-bold';
+            } else {
+                bar.style.width = '100%';
+                bar.className = 'h-full rounded-full bg-emerald-400 transition-all duration-300';
+                label.innerText = 'Strong';
+                label.className = 'text-[10px] text-emerald-400 font-mono font-bold';
+            }
+        }
+
+        function openLoginModal(msg, mode = 'login') {
+            const modal = document.getElementById('login-modal');
             modal.classList.remove('hidden');
-            document.getElementById('admin-username').focus();
+            switchAuthTab(mode);
+            if (msg) {
+                setAuthNotice(msg, 'warn');
+            }
         }
 
         function closeLoginModal() {
             document.getElementById('login-modal').classList.add('hidden');
         }
 
-        function autofillAdmin() {
-            document.getElementById('admin-username').value = "admin";
-            document.getElementById('admin-password').value = "admin";
+        function autofillAdmin(role = 'admin') {
+            document.getElementById('admin-username').value = role;
+            document.getElementById('admin-password').value = role;
+        }
+
+        function formatApiError(data, fallback) {
+            if (!data) return fallback;
+            if (typeof data.error === 'string' && data.error) return data.error;
+            if (typeof data.detail === 'string' && data.detail) return data.detail;
+            if (Array.isArray(data.detail) && data.detail.length > 0) {
+                return data.detail.map(d => (d.msg || '').replace(/^Value error,\s*/i, '')).join(' · ');
+            }
+            return fallback;
         }
 
         async function handleLoginSubmit(e) {
             e.preventDefault();
             const u = document.getElementById('admin-username').value.trim();
-            const p = document.getElementById('admin-password').value.trim();
-            const errDiv = document.getElementById('login-error');
-            const errText = document.getElementById('login-error-text');
+            const p = document.getElementById('admin-password').value;
+            const btn = document.getElementById('btn-submit-login');
+            setAuthNotice(null);
+            btn.disabled = true;
+            btn.innerHTML = `<span class="animate-spin">⏳</span> Signing In...`;
 
             try {
                 const res = await fetch('/api/login', {
@@ -1743,45 +1926,97 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username: u, password: p })
                 });
+                const data = await res.json().catch(() => ({}));
 
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.success) {
-                        isAdmin = true;
-                        localStorage.setItem('aegis_admin', 'true');
-                        if (data.token) {
-                            localStorage.setItem('aegis_token', data.token);
-                        }
-                        updateAuthUI();
-                        closeLoginModal();
-                        return;
-                    }
+                if (res.ok && data.success) {
+                    saveSession(data);
+                    closeLoginModal();
+                    return;
                 }
-                throw new Error("Invalid admin credentials");
+                setAuthNotice(formatApiError(data, "Invalid username/email or password."), 'error');
             } catch (err) {
-                if (u === "admin" && (p === "admin" || p === "admin123" || p === "aegisnet2026")) {
-                    isAdmin = true;
-                    localStorage.setItem('aegis_admin', 'true');
-                    updateAuthUI();
+                // Network-only fallback for static GitHub Pages preview
+                if (u.toLowerCase() === "admin" && (p === "admin" || p === "admin123" || p === "aegisnet2026")) {
+                    saveSession({ username: 'admin', user: 'Administrator', role: 'SDN_ROOT_ADMIN', permissions: ['all'] });
+                    closeLoginModal();
+                } else if (u.toLowerCase() === "analyst" && (p === "analyst" || p === "analyst123")) {
+                    saveSession({ username: 'analyst', user: 'SOC Analyst', role: 'SOC_ANALYST', permissions: ['view_telemetry', 'analyze_flow'] });
                     closeLoginModal();
                 } else {
-                    errText.innerText = "Access Denied: Invalid admin credentials (use admin / admin)";
-                    errDiv.className = "mb-4 p-3 rounded-xl bg-rose-950/70 border border-rose-500/50 text-rose-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-md";
-                    errDiv.classList.remove('hidden');
+                    setAuthNotice("Backend unreachable. In offline preview mode use admin / admin or analyst / analyst.", 'warn');
                 }
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<span>🔓</span> Sign In`;
             }
         }
 
-        function logoutAdmin() {
-            isAdmin = false;
-            localStorage.removeItem('aegis_admin');
-            localStorage.removeItem('aegis_token');
-            updateAuthUI();
+        async function handleSignupSubmit(e) {
+            e.preventDefault();
+            const display_name = document.getElementById('signup-display-name').value.trim();
+            const username = document.getElementById('signup-username').value.trim().toLowerCase();
+            const email = document.getElementById('signup-email').value.trim().toLowerCase();
+            const password = document.getElementById('signup-password').value;
+            const confirm_password = document.getElementById('signup-confirm-password').value;
+            const btn = document.getElementById('btn-submit-signup');
+
+            if (password.length < 6) {
+                setAuthNotice("Password must be at least 6 characters long.", 'error');
+                return;
+            }
+            if (password !== confirm_password) {
+                setAuthNotice("Passwords do not match.", 'error');
+                return;
+            }
+
+            setAuthNotice(null);
+            btn.disabled = true;
+            btn.innerHTML = `<span class="animate-spin">⏳</span> Creating Account...`;
+
+            try {
+                const res = await fetch('/api/signup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ display_name, username, email, password, confirm_password })
+                });
+                const data = await res.json().catch(() => ({}));
+
+                if (res.ok && data.success) {
+                    saveSession(data);
+                    document.getElementById('operator-signup-form').reset();
+                    updatePasswordStrength('');
+                    setAuthNotice(`Welcome, ${data.user}! Account created and signed in.`, 'success');
+                    setTimeout(closeLoginModal, 700);
+                    return;
+                }
+                setAuthNotice(formatApiError(data, "Could not create account. Please check your details."), 'error');
+            } catch (err) {
+                setAuthNotice("Cannot reach backend server to create account. Start the FastAPI server first.", 'warn');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<span>✨</span> Create Account`;
+            }
+        }
+
+        async function logoutAdmin() {
+            const token = localStorage.getItem('aegis_token');
+            if (token) {
+                try {
+                    await fetch('/api/logout', {
+                        method: 'POST',
+                        headers: { 'Authorization': `Bearer ${token}` }
+                    });
+                } catch (_) {}
+            }
+            clearSession();
         }
 
         function requireAdmin(actionName) {
             if (!isAdmin) {
-                openLoginModal(`Admin authentication required to ${actionName}.`);
+                const msg = currentUser
+                    ? `Signed in as ${currentUser.display_name} (${currentUser.role}). Admin credentials are required to ${actionName}.`
+                    : `Admin authentication required to ${actionName}.`;
+                openLoginModal(msg, 'login');
                 return false;
             }
             return true;
@@ -1848,7 +2083,7 @@
         }
     </script>
 
-    <!-- Cyberpunk Glass Admin Login Modal -->
+    <!-- Cyberpunk Glass Authentication Modal (Login & Sign Up) -->
     <div id="login-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xl transition-opacity">
         <div class="relative w-full max-w-md glass-panel p-7 sm:p-8 overflow-hidden border border-white/20 shadow-2xl">
             <!-- Ambient Glow Accents -->
@@ -1856,42 +2091,56 @@
             <div class="absolute -bottom-12 -left-12 w-44 h-44 bg-indigo-500/25 rounded-full blur-3xl pointer-events-none"></div>
 
             <!-- Modal Header -->
-            <div class="flex items-center justify-between pb-4 border-b border-white/10 mb-5">
+            <div class="flex items-center justify-between pb-4 border-b border-white/10 mb-4">
                 <div class="flex items-center gap-3">
                     <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-500 to-indigo-600 flex items-center justify-center text-xl shadow-lg shadow-cyan-500/30 border border-white/20">
                         🛡
                     </div>
                     <div>
-                        <h3 class="text-base font-extrabold text-white tracking-wide">SDN Controller Admin</h3>
-                        <p class="text-[11px] text-slate-400">Authenticate for flow modification privileges</p>
+                        <h3 id="auth-modal-title" class="text-base font-extrabold text-white tracking-wide">AEGISNET Access Portal</h3>
+                        <p id="auth-modal-subtitle" class="text-[11px] text-slate-400">Sign in with username or email</p>
                     </div>
                 </div>
-                <button onclick="closeLoginModal()" class="text-slate-400 hover:text-white text-xl p-1 transition">&times;</button>
+                <button type="button" onclick="closeLoginModal()" class="text-slate-400 hover:text-white text-xl p-1 transition">&times;</button>
             </div>
 
-            <!-- Error / Notice Banner -->
+            <!-- Mode Tabs: Sign In / Create Account -->
+            <div class="flex gap-1.5 p-1 rounded-xl bg-white/5 border border-white/10 mb-4">
+                <button type="button" id="tab-auth-login" onclick="switchAuthTab('login')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-600/80 to-indigo-600/80 text-white shadow transition">
+                    Sign In
+                </button>
+                <button type="button" id="tab-auth-signup" onclick="switchAuthTab('signup')" class="flex-1 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition">
+                    Create Account
+                </button>
+            </div>
+
+            <!-- Error / Success / Notice Banner -->
             <div id="login-error" class="hidden mb-4 p-3 rounded-xl bg-rose-950/70 border border-rose-500/50 text-rose-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-md">
-                <span>⚠</span> <span id="login-error-text">Invalid admin credentials.</span>
+                <span id="login-error-icon">⚠</span> <span id="login-error-text">Invalid credentials.</span>
             </div>
 
-            <!-- Login Form -->
+            <!-- Sign In Form -->
             <form id="admin-login-form" onsubmit="handleLoginSubmit(event)" class="space-y-4">
                 <div>
-                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1.5 tracking-wider">Admin Username</label>
-                    <input type="text" id="admin-username" required placeholder="admin" autocomplete="username" class="w-full glass-input rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none font-mono">
+                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1.5 tracking-wider">Username or Email</label>
+                    <input type="text" id="admin-username" required placeholder="admin or operator@domain.com" autocomplete="username" class="w-full glass-input rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none font-mono">
                 </div>
 
                 <div>
-                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1.5 tracking-wider">Security Key / Password</label>
-                    <input type="password" id="admin-password" required placeholder="••••••••" autocomplete="current-password" class="w-full glass-input rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none font-mono">
+                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1.5 tracking-wider">Password</label>
+                    <div class="relative">
+                        <input type="password" id="admin-password" required placeholder="••••••••" autocomplete="current-password" class="w-full glass-input rounded-xl pl-4 pr-10 py-2.5 text-xs text-white focus:outline-none font-mono">
+                        <button type="button" onclick="togglePasswordField('admin-password', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">👁</button>
+                    </div>
                 </div>
 
                 <!-- Quick Autofill Demo Credentials -->
                 <div class="flex items-center justify-between text-[11px] text-slate-400 pt-1">
-                    <span>Default: <code class="text-cyan-400 glass-pill px-2 py-0.5 rounded font-mono">admin</code> / <code class="text-cyan-400 glass-pill px-2 py-0.5 rounded font-mono">admin</code></span>
-                    <button type="button" onclick="autofillAdmin()" class="text-indigo-400 hover:text-indigo-300 font-semibold underline underline-offset-2">
-                        Autofill Demo
-                    </button>
+                    <span>Demo: <code class="text-cyan-400 glass-pill px-1.5 py-0.5 rounded font-mono">admin/admin</code></span>
+                    <div class="flex gap-2.5">
+                        <button type="button" onclick="autofillAdmin('analyst')" class="text-cyan-400 hover:text-cyan-300 font-semibold underline underline-offset-2">Analyst</button>
+                        <button type="button" onclick="autofillAdmin('admin')" class="text-indigo-400 hover:text-indigo-300 font-semibold underline underline-offset-2">Admin</button>
+                    </div>
                 </div>
 
                 <div class="pt-2 flex gap-3">
@@ -1899,9 +2148,71 @@
                         Cancel
                     </button>
                     <button type="submit" id="btn-submit-login" class="flex-1 glass-btn bg-gradient-to-r from-cyan-600/80 to-indigo-600/80 hover:from-cyan-500 hover:to-indigo-500 text-white font-bold py-2.5 rounded-xl text-xs transition shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-1.5 border-cyan-400/40">
-                        <span>🔓</span> Authenticate
+                        <span>🔓</span> Sign In
                     </button>
                 </div>
+
+                <p class="text-center text-[11px] text-slate-400 pt-1">
+                    New operator? <button type="button" onclick="switchAuthTab('signup')" class="text-cyan-400 hover:text-cyan-300 font-bold underline underline-offset-2">Create an account</button>
+                </p>
+            </form>
+
+            <!-- Sign Up Form -->
+            <form id="operator-signup-form" onsubmit="handleSignupSubmit(event)" class="hidden space-y-3.5">
+                <div>
+                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1 tracking-wider">Full Name</label>
+                    <input type="text" id="signup-display-name" required minlength="2" maxlength="64" placeholder="Ravi Kiran" autocomplete="name" class="w-full glass-input rounded-xl px-4 py-2 text-xs text-white focus:outline-none">
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-bold uppercase text-slate-400 mb-1 tracking-wider">Username</label>
+                        <input type="text" id="signup-username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9_.\-]{3,32}" placeholder="ravi_soc" autocomplete="username" class="w-full glass-input rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold uppercase text-slate-400 mb-1 tracking-wider">Email</label>
+                        <input type="email" id="signup-email" required maxlength="128" placeholder="ravi@lab.edu" autocomplete="email" class="w-full glass-input rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none font-mono">
+                    </div>
+                </div>
+
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="block text-xs font-bold uppercase text-slate-400 tracking-wider">Password</label>
+                        <span id="signup-pw-label" class="text-[10px] text-slate-400 font-mono">Min 6 characters</span>
+                    </div>
+                    <div class="relative">
+                        <input type="password" id="signup-password" required minlength="6" maxlength="128" oninput="updatePasswordStrength(this.value)" placeholder="Create password" autocomplete="new-password" class="w-full glass-input rounded-xl pl-4 pr-10 py-2 text-xs text-white focus:outline-none font-mono">
+                        <button type="button" onclick="togglePasswordField('signup-password', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">👁</button>
+                    </div>
+                    <div class="w-full h-1 bg-white/10 rounded-full mt-1.5 overflow-hidden">
+                        <div id="signup-pw-bar" class="h-full rounded-full bg-rose-500 transition-all duration-300" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1 tracking-wider">Confirm Password</label>
+                    <div class="relative">
+                        <input type="password" id="signup-confirm-password" required minlength="6" maxlength="128" placeholder="Repeat password" autocomplete="new-password" class="w-full glass-input rounded-xl pl-4 pr-10 py-2 text-xs text-white focus:outline-none font-mono">
+                        <button type="button" onclick="togglePasswordField('signup-confirm-password', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">👁</button>
+                    </div>
+                </div>
+
+                <p class="text-[10px] text-slate-400">
+                    New accounts are granted the <code class="text-cyan-300 font-mono">SOC_ANALYST</code> role (telemetry viewing &amp; custom flow analysis).
+                </p>
+
+                <div class="pt-1 flex gap-3">
+                    <button type="button" onclick="closeLoginModal()" class="flex-1 glass-btn py-2.5 rounded-xl text-xs font-semibold text-slate-300 transition">
+                        Cancel
+                    </button>
+                    <button type="submit" id="btn-submit-signup" class="flex-1 glass-btn bg-gradient-to-r from-cyan-600/80 to-indigo-600/80 hover:from-cyan-500 hover:to-indigo-500 text-white font-bold py-2.5 rounded-xl text-xs transition shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-1.5 border-cyan-400/40">
+                        <span>✨</span> Create Account
+                    </button>
+                </div>
+
+                <p class="text-center text-[11px] text-slate-400 pt-0.5">
+                    Already registered? <button type="button" onclick="switchAuthTab('login')" class="text-cyan-400 hover:text-cyan-300 font-bold underline underline-offset-2">Sign in</button>
+                </p>
             </form>
         </div>
     </div>

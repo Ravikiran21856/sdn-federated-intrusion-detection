@@ -114,9 +114,21 @@ class AegisDatabase:
                     details TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    email TEXT UNIQUE,
+                    display_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'SOC_ANALYST',
+                    permissions_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_login_at TEXT
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_flow_events_domain ON flow_events(domain_id);
                 CREATE INDEX IF NOT EXISTS idx_flow_events_epoch ON flow_events(created_epoch DESC);
                 CREATE INDEX IF NOT EXISTS idx_rules_active ON openflow_rules(active);
+                CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
                 """
             )
             # Safe schema migrations for existing SQLite DBs
@@ -363,3 +375,92 @@ class AegisDatabase:
         with self._connect() as conn:
             row = conn.execute("PRAGMA journal_mode;").fetchone()
             return str(row[0]) if row else "unknown"
+
+    def create_user(
+        self,
+        username: str,
+        email: Optional[str],
+        display_name: str,
+        password_hash: str,
+        role: str = "SOC_ANALYST",
+        permissions: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        perms = permissions if permissions is not None else ["view_telemetry", "analyze_flow"]
+        created_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        norm_user = username.strip().lower()
+        norm_email = email.strip().lower() if email else None
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (
+                    username, email, display_name, password_hash,
+                    role, permissions_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    norm_user,
+                    norm_email,
+                    display_name.strip(),
+                    password_hash,
+                    role,
+                    json.dumps(perms),
+                    created_at,
+                ),
+            )
+        return {
+            "username": norm_user,
+            "email": norm_email,
+            "display_name": display_name.strip(),
+            "role": role,
+            "permissions": perms,
+            "created_at": created_at,
+        }
+
+    def get_user_by_identifier(self, identifier: str) -> Optional[Dict[str, Any]]:
+        ident = identifier.strip().lower()
+        if not ident:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT username, email, display_name, password_hash,
+                       role, permissions_json, created_at, last_login_at
+                FROM users
+                WHERE username = ? OR email = ?
+                LIMIT 1
+                """,
+                (ident, ident),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "username": row["username"],
+                "email": row["email"],
+                "display_name": row["display_name"],
+                "password_hash": row["password_hash"],
+                "role": row["role"],
+                "permissions": json.loads(row["permissions_json"]),
+                "created_at": row["created_at"],
+                "last_login_at": row["last_login_at"],
+            }
+
+    def user_exists(self, username: str, email: Optional[str] = None) -> Dict[str, bool]:
+        norm_user = username.strip().lower()
+        norm_email = email.strip().lower() if email else None
+        with self._connect() as conn:
+            u_row = conn.execute(
+                "SELECT 1 FROM users WHERE username = ? LIMIT 1", (norm_user,)
+            ).fetchone()
+            e_row = None
+            if norm_email:
+                e_row = conn.execute(
+                    "SELECT 1 FROM users WHERE email = ? LIMIT 1", (norm_email,)
+                ).fetchone()
+            return {"username": u_row is not None, "email": e_row is not None}
+
+    def update_last_login(self, username: str):
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET last_login_at = ? WHERE username = ?",
+                (time.strftime("%Y-%m-%d %H:%M:%S"), username.strip().lower()),
+            )

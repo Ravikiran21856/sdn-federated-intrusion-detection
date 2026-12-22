@@ -3,12 +3,53 @@ Pydantic v2 Request & Response Schemas for the AEGISNET Backend API.
 """
 
 from typing import List, Dict, Any, Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=64, description="Operator username")
+    username: str = Field(..., min_length=1, max_length=128, description="Operator username or email")
     password: str = Field(..., min_length=1, max_length=128, description="Operator password")
+
+
+class SignupRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32, description="Unique username (letters, digits, _, ., -)")
+    email: str = Field(..., min_length=5, max_length=128, description="Operator email address")
+    display_name: str = Field(..., min_length=2, max_length=64, description="Full or display name")
+    password: str = Field(..., min_length=6, max_length=128, description="Password (min 6 characters)")
+    confirm_password: Optional[str] = Field(default=None, max_length=128, description="Optional password confirmation")
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, v: str) -> str:
+        import re
+        cleaned = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{3,32}", cleaned):
+            raise ValueError("Username must be 3-32 characters using letters, numbers, '_', '.', or '-'")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        import re
+        cleaned = v.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", cleaned):
+            raise ValueError("Please provide a valid email address")
+        return cleaned
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_display_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Display name must be at least 2 characters")
+        return cleaned
+
+    @field_validator("confirm_password")
+    @classmethod
+    def check_passwords_match(cls, v: Optional[str], info) -> Optional[str]:
+        if v is not None and "password" in info.data and v != info.data["password"]:
+            raise ValueError("Passwords do not match")
+        return v
 
 
 class UserInfo(BaseModel):
@@ -16,6 +57,7 @@ class UserInfo(BaseModel):
     display_name: str
     role: str
     permissions: List[str]
+    email: Optional[str] = None
 
 
 class LoginResponse(BaseModel):
@@ -23,10 +65,17 @@ class LoginResponse(BaseModel):
     token: Optional[str] = None
     access_token: Optional[str] = None
     token_type: str = "bearer"
+    username: Optional[str] = None
+    email: Optional[str] = None
     user: Optional[str] = None
     role: Optional[str] = None
     permissions: List[str] = Field(default_factory=list)
     error: Optional[str] = None
+
+
+class LogoutResponse(BaseModel):
+    success: bool
+    message: str
 
 
 TrafficType = Literal[

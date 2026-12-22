@@ -11,9 +11,10 @@ import time
 import asyncio
 from contextlib import asynccontextmanager
 from typing import List, Optional, Set
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query, status
+from fastapi import FastAPI, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,14 +26,21 @@ from backend.engine import AegisNetEngine
 from backend.database import DEFAULT_DB_PATH
 from backend.auth import (
     authenticate_user,
+    register_user,
     create_access_token,
+    revoke_token,
+    check_login_rate_limit,
+    record_failed_login,
+    clear_failed_logins,
     get_operator_or_demo_user,
     require_authenticated_user,
     require_admin_user,
 )
 from backend.schemas import (
     LoginRequest,
+    SignupRequest,
     LoginResponse,
+    LogoutResponse,
     UserInfo,
     InjectTrafficRequest,
     CustomFlowAnalyzeRequest,
@@ -180,20 +188,61 @@ def health_check():
     )
 
 
-@app.post("/api/login", response_model=LoginResponse, tags=["Authentication"])
-def login(req: LoginRequest):
+_logout_bearer = HTTPBearer(auto_error=False)
+
+
+@app.post("/api/signup", response_model=LoginResponse, status_code=status.HTTP_201_CREATED, tags=["Authentication"])
+@app.post("/api/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED, tags=["Authentication"])
+def signup(req: SignupRequest):
     eng = get_engine()
-    user = authenticate_user(req.username, req.password)
+    user = register_user(eng.db, req)
+    token = create_access_token(user)
+    eng.db.record_audit_log(
+        user.username,
+        "SIGNUP_SUCCESS",
+        "AUTH",
+        f"email={user.email}, role={user.role}",
+    )
+    return LoginResponse(
+        success=True,
+        token=token,
+        access_token=token,
+        token_type="bearer",
+        username=user.username,
+        email=user.email,
+        user=user.display_name,
+        role=user.role,
+        permissions=user.permissions,
+    )
+
+
+@app.post("/api/login", response_model=LoginResponse, tags=["Authentication"])
+def login(req: LoginRequest, request: Request):
+    eng = get_engine()
+    client_host = request.client.host if request.client else "unknown"
+    rate_key = f"{client_host}:{req.username.strip().lower()}"
+    if not check_login_rate_limit(rate_key):
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={
+                "success": False,
+                "error": "Too many failed login attempts. Please wait a minute and try again.",
+            },
+        )
+
+    user = authenticate_user(req.username, req.password, db=eng.db)
     if not user:
-        eng.db.record_audit_log(req.username, "LOGIN_FAILED", "AUTH", "Invalid credentials supplied")
+        record_failed_login(rate_key)
+        eng.db.record_audit_log(req.username, "LOGIN_FAILED", "AUTH", f"Invalid credentials from {client_host}")
         return JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
             content={
                 "success": False,
-                "error": "Invalid username or password. Use admin / admin.",
+                "error": "Invalid username/email or password.",
             },
         )
 
+    clear_failed_logins(rate_key)
     token = create_access_token(user)
     eng.db.record_audit_log(user.username, "LOGIN_SUCCESS", "AUTH", f"Role={user.role}")
     return LoginResponse(
@@ -201,10 +250,24 @@ def login(req: LoginRequest):
         token=token,
         access_token=token,
         token_type="bearer",
+        username=user.username,
+        email=user.email,
         user=user.display_name,
         role=user.role,
         permissions=user.permissions,
     )
+
+
+@app.post("/api/logout", response_model=LogoutResponse, tags=["Authentication"])
+def logout(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_logout_bearer),
+    user: UserInfo = Depends(require_authenticated_user),
+):
+    eng = get_engine()
+    if credentials:
+        revoke_token(credentials.credentials)
+    eng.db.record_audit_log(user.username, "LOGOUT", "AUTH", "Bearer token revoked")
+    return LogoutResponse(success=True, message="Signed out and token revoked.")
 
 
 @app.get("/api/auth/me", response_model=UserInfo, tags=["Authentication"])

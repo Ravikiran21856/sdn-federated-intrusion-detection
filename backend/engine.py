@@ -25,6 +25,7 @@ from sdn.switch import OpenFlowSwitch, FlowRule
 from sdn.controller import DistributedSDNController
 from sdn.entropy import ShannonEntropyAnalyzer
 from backend.database import AegisDatabase, DEFAULT_DB_PATH
+from backend.auth import seed_default_users
 
 
 class AegisNetEngine:
@@ -43,6 +44,7 @@ class AegisNetEngine:
         self._lock = threading.RLock()
         self.start_time = time.time()
         self.db = AegisDatabase(db_path=db_path)
+        seed_default_users(self.db)
         if checkpoint_path is not None:
             self.checkpoint_path: Optional[str] = checkpoint_path
         elif db_path != ":memory:":

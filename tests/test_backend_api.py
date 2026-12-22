@@ -241,6 +241,88 @@ class TestAegisNetBackendAPI(unittest.TestCase):
             else:
                 os.environ["AEGISNET_STRICT_AUTH"] = prev
 
+    def test_signup_login_email_and_logout_revocation(self):
+        # 1. Password mismatch -> 422
+        mismatch = self.client.post(
+            "/api/signup",
+            json={
+                "username": "new_op1",
+                "email": "new_op1@example.com",
+                "display_name": "New Operator",
+                "password": "Password123",
+                "confirm_password": "DifferentPassword",
+            },
+        )
+        self.assertEqual(mismatch.status_code, 422)
+
+        # 2. Successful signup -> 201 + auto-login token + SOC_ANALYST role
+        ok = self.client.post(
+            "/api/signup",
+            json={
+                "username": "ravi_soc",
+                "email": "ravi_soc@example.com",
+                "display_name": "Ravi Kiran",
+                "password": "SecurePassword9",
+                "confirm_password": "SecurePassword9",
+            },
+        )
+        self.assertEqual(ok.status_code, 201)
+        data = ok.json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["username"], "ravi_soc")
+        self.assertEqual(data["email"], "ravi_soc@example.com")
+        self.assertEqual(data["role"], "SOC_ANALYST")
+        signup_headers = {"Authorization": f"Bearer {data['token']}"}
+
+        # 3. Token works on /api/auth/me
+        me = self.client.get("/api/auth/me", headers=signup_headers)
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["display_name"], "Ravi Kiran")
+
+        # 4. Duplicate username & duplicate email -> 409
+        dup_user = self.client.post(
+            "/api/signup",
+            json={
+                "username": "ravi_soc",
+                "email": "other@example.com",
+                "display_name": "Dup User",
+                "password": "SecurePassword9",
+                "confirm_password": "SecurePassword9",
+            },
+        )
+        self.assertEqual(dup_user.status_code, 409)
+
+        dup_email = self.client.post(
+            "/api/signup",
+            json={
+                "username": "other_user",
+                "email": "ravi_soc@example.com",
+                "display_name": "Dup Email",
+                "password": "SecurePassword9",
+                "confirm_password": "SecurePassword9",
+            },
+        )
+        self.assertEqual(dup_email.status_code, 409)
+
+        # 5. Signed-up SOC_ANALYST cannot delete admin OpenFlow rules -> 403
+        deny = self.client.delete("/api/rules/nonexistent_rule", headers=signup_headers)
+        self.assertEqual(deny.status_code, 403)
+
+        # 6. Login with email works
+        email_login = self.client.post(
+            "/api/login",
+            json={"username": "ravi_soc@example.com", "password": "SecurePassword9"},
+        )
+        self.assertEqual(email_login.status_code, 200)
+        self.assertEqual(email_login.json()["username"], "ravi_soc")
+        email_headers = {"Authorization": f"Bearer {email_login.json()['token']}"}
+
+        # 7. Logout revokes Bearer token -> /api/auth/me returns 401
+        out = self.client.post("/api/logout", headers=email_headers)
+        self.assertEqual(out.status_code, 200)
+        after_logout = self.client.get("/api/auth/me", headers=email_headers)
+        self.assertEqual(after_logout.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

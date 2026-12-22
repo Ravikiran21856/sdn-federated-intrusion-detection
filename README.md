@@ -33,10 +33,10 @@ docker build -t aegisnet .
 docker run --rm -p 8080:8080 --env-file .env.example aegisnet
 ```
 
-### 🔐 Admin Portal Credentials:
-- **Username**: `admin`
-- **Password**: `admin` *(or click "Autofill Demo" in the modal)*
-- **Privileges**: Unlocks manual zero-day exploit triggers, federated learning model retraining rounds, and OpenFlow table reset controls. Guests have real-time read-only telemetry observation.
+### 🔐 Authentication Accounts & API (Login / Sign Up):
+- **Admin account**: `admin` / `admin` (`SDN_ROOT_ADMIN` — full control including rule deletion, FL rounds, and table resets).
+- **Analyst account**: `analyst` / `analyst` (`SOC_ANALYST` — telemetry viewing and custom flow analysis).
+- **Self-service Signup**: Click **Login / Sign Up → Create Account** in the dashboard (or `POST /api/signup`). New accounts are persisted in SQLite with per-user salted PBKDF2-HMAC-SHA256 hashes, support login via username or email (`POST /api/login`), and support server-side token revocation (`POST /api/logout`).
 
 ---
 
