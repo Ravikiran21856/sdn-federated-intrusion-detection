@@ -73,3 +73,9 @@ $RECYCLE.BIN/
 *.db
 *.db-wal
 *.db-shm
+
+# Trained model checkpoints
+output/*.pt
+
+# Microsoft Office temporary lock files
+~$*

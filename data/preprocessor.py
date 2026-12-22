@@ -29,6 +29,40 @@ class FlowDataPreprocessor:
         # Avoid division by zero on static features (e.g. constant headers)
         self.scale_[self.scale_ < 1e-6] = 1.0
 
+    def fit_federated(self, client_flows_list: List[np.ndarray]):
+        """
+        Privacy-preserving federated Z-score calibration.
+        Each domain shares only aggregate sufficient statistics (count, sum, sum of squares)
+        instead of raw flow telemetry records.
+        """
+        if not client_flows_list:
+            raise ValueError("client_flows_list must contain at least one domain array")
+
+        total_n = 0
+        total_sum = None
+        total_sq = None
+        for flows in client_flows_list:
+            arr = np.asarray(flows, dtype=np.float64)
+            if arr.size == 0:
+                continue
+            local_n = arr.shape[0]
+            local_sum = np.sum(arr, axis=0)
+            local_sq = np.sum(arr ** 2, axis=0)
+            total_n += local_n
+            total_sum = local_sum if total_sum is None else total_sum + local_sum
+            total_sq = local_sq if total_sq is None else total_sq + local_sq
+
+        if total_n == 0 or total_sum is None or total_sq is None:
+            raise ValueError("No valid flow samples provided for federated scaler fitting")
+
+        mean = total_sum / total_n
+        var = np.maximum(0.0, (total_sq / total_n) - (mean ** 2))
+        scale = np.sqrt(var)
+        scale[scale < 1e-6] = 1.0
+
+        self.mean_ = mean
+        self.scale_ = scale
+
     def transform(self, flows: np.ndarray) -> np.ndarray:
         """
         Applies standard z-score normalization: (x - mean) / scale.

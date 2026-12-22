@@ -92,6 +92,7 @@ class AegisDatabase:
                     byte_count INTEGER NOT NULL DEFAULT 0,
                     ttl INTEGER NOT NULL DEFAULT 300,
                     created_at TEXT NOT NULL,
+                    created_epoch REAL NOT NULL DEFAULT 0,
                     active INTEGER NOT NULL DEFAULT 1
                 );
 
@@ -100,6 +101,7 @@ class AegisDatabase:
                     avg_client_loss REAL NOT NULL,
                     client_losses_json TEXT NOT NULL,
                     calibrated_threshold REAL NOT NULL,
+                    dp_epsilon REAL,
                     created_at TEXT NOT NULL
                 );
 
@@ -117,6 +119,13 @@ class AegisDatabase:
                 CREATE INDEX IF NOT EXISTS idx_rules_active ON openflow_rules(active);
                 """
             )
+            # Safe schema migrations for existing SQLite DBs
+            rule_cols = {r[1] for r in conn.execute("PRAGMA table_info(openflow_rules)").fetchall()}
+            if "created_epoch" not in rule_cols:
+                conn.execute("ALTER TABLE openflow_rules ADD COLUMN created_epoch REAL NOT NULL DEFAULT 0")
+            fl_cols = {r[1] for r in conn.execute("PRAGMA table_info(fl_rounds)").fetchall()}
+            if "dp_epsilon" not in fl_cols:
+                conn.execute("ALTER TABLE fl_rounds ADD COLUMN dp_epsilon REAL")
 
     def record_flow_event(self, event: Dict[str, Any]) -> int:
         with self._connect() as conn:
@@ -203,8 +212,8 @@ class AegisDatabase:
                 """
                 INSERT INTO openflow_rules (
                     rule_id, switch_name, priority, match_json, action,
-                    packet_count, byte_count, ttl, created_at, active
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    packet_count, byte_count, ttl, created_at, created_epoch, active
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 ON CONFLICT(rule_id) DO UPDATE SET
                     packet_count = excluded.packet_count,
                     byte_count = excluded.byte_count,
@@ -221,8 +230,38 @@ class AegisDatabase:
                     rule_dict["byte_count"],
                     rule_dict.get("ttl", 300),
                     rule_dict["created_at"],
+                    rule_dict.get("created_epoch", time.time()),
                 ),
             )
+
+    def get_active_rules(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT rule_id, switch_name, priority, match_json, action,
+                       packet_count, byte_count, ttl, created_at, created_epoch
+                FROM openflow_rules
+                WHERE active = 1
+                ORDER BY priority DESC
+                """
+            ).fetchall()
+            results = []
+            for row in rows:
+                results.append(
+                    {
+                        "rule_id": row["rule_id"],
+                        "switch": row["switch_name"],
+                        "priority": row["priority"],
+                        "match": json.loads(row["match_json"]),
+                        "action": row["action"],
+                        "packet_count": row["packet_count"],
+                        "byte_count": row["byte_count"],
+                        "ttl": row["ttl"],
+                        "created_at": row["created_at"],
+                        "created_epoch": row["created_epoch"],
+                    }
+                )
+            return results
 
     def deactivate_rule(self, rule_id: str) -> bool:
         with self._connect() as conn:
@@ -243,25 +282,64 @@ class AegisDatabase:
         avg_loss: float,
         client_losses: List[float],
         threshold: float,
+        dp_epsilon: Optional[float] = None,
     ):
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO fl_rounds (round_num, avg_client_loss, client_losses_json, calibrated_threshold, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO fl_rounds (round_num, avg_client_loss, client_losses_json, calibrated_threshold, dp_epsilon, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(round_num) DO UPDATE SET
                     avg_client_loss = excluded.avg_client_loss,
                     client_losses_json = excluded.client_losses_json,
-                    calibrated_threshold = excluded.calibrated_threshold
+                    calibrated_threshold = excluded.calibrated_threshold,
+                    dp_epsilon = excluded.dp_epsilon
                 """,
                 (
                     round_num,
                     avg_loss,
                     json.dumps(client_losses),
                     threshold,
+                    dp_epsilon,
                     time.strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
+
+    def get_fl_rounds(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT round_num, avg_client_loss, client_losses_json, calibrated_threshold, dp_epsilon, created_at FROM fl_rounds ORDER BY round_num ASC"
+            ).fetchall()
+            return [
+                {
+                    "round": row["round_num"],
+                    "avg_client_loss": row["avg_client_loss"],
+                    "client_losses": json.loads(row["client_losses_json"]),
+                    "threshold": row["calibrated_threshold"],
+                    "dp_epsilon": row["dp_epsilon"],
+                    "created_at": row["created_at"],
+                }
+                for row in rows
+            ]
+
+    def prune_old_records(self, max_events: int = 10000, max_audit: int = 5000) -> Dict[str, int]:
+        """Retains only the most recent flow_events and audit_logs rows to cap DB growth."""
+        with self._connect() as conn:
+            ev_cur = conn.execute(
+                """
+                DELETE FROM flow_events
+                WHERE id NOT IN (SELECT id FROM flow_events ORDER BY id DESC LIMIT ?)
+                """,
+                (max_events,),
+            )
+            au_cur = conn.execute(
+                """
+                DELETE FROM audit_logs
+                WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?)
+                """,
+                (max_audit,),
+            )
+            return {"pruned_events": ev_cur.rowcount, "pruned_audit_logs": au_cur.rowcount}
 
     def record_audit_log(self, actor: str, action: str, target: str, details: str):
         with self._connect() as conn:

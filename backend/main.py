@@ -8,6 +8,7 @@ import os
 import sys
 import json
 import time
+import asyncio
 from contextlib import asynccontextmanager
 from typing import List, Optional, Set
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query, status
@@ -25,7 +26,7 @@ from backend.database import DEFAULT_DB_PATH
 from backend.auth import (
     authenticate_user,
     create_access_token,
-    get_optional_user,
+    get_operator_or_demo_user,
     require_authenticated_user,
     require_admin_user,
 )
@@ -41,6 +42,8 @@ from backend.schemas import (
     TrainRoundResponse,
     ClearRulesResponse,
     DeleteRuleResponse,
+    ExpireRulesResponse,
+    PruneResponse,
     EntropyAnalyzeRequest,
     EntropyAnalyzeResponse,
     FederatedMetricsResponse,
@@ -86,12 +89,30 @@ def get_engine() -> AegisNetEngine:
     return _engine_instance
 
 
+async def _ttl_reaper_loop(interval_sec: float):
+    while True:
+        await asyncio.sleep(interval_sec)
+        eng = get_engine()
+        result = eng.expire_stale_rules()
+        if result["expired_count"] > 0:
+            await ws_manager.broadcast({"type": "rules_expired", "data": result})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Initialize engine cleanly on startup
     get_engine()
-    yield
-    # Clean shutdown
+    sweep_interval = float(os.environ.get("AEGISNET_TTL_SWEEP_SEC", "15"))
+    reaper_task = asyncio.create_task(_ttl_reaper_loop(sweep_interval)) if sweep_interval > 0 else None
+    try:
+        yield
+    finally:
+        if reaper_task is not None:
+            reaper_task.cancel()
+            try:
+                await reaper_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -104,10 +125,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_cors_env = os.environ.get("AEGISNET_CORS_ORIGINS", "http://127.0.0.1:8080,http://localhost:8080")
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()]
+_allow_creds = "*" not in _cors_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_allow_creds,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -211,8 +236,17 @@ def remove_openflow_rule(rule_id: str, admin: UserInfo = Depends(require_admin_u
     return DeleteRuleResponse(status="deleted", rule_id=rule_id)
 
 
+@app.post("/api/rules/expire", response_model=ExpireRulesResponse, tags=["OpenFlow Rules"])
+async def expire_stale_rules(admin: UserInfo = Depends(require_admin_user)):
+    eng = get_engine()
+    res = eng.expire_stale_rules(actor=admin.username)
+    if res["expired_count"] > 0:
+        await ws_manager.broadcast({"type": "rules_expired", "data": res})
+    return res
+
+
 @app.post("/api/clear_rules", response_model=ClearRulesResponse, tags=["OpenFlow Rules"])
-def clear_flow_tables(user: Optional[UserInfo] = Depends(get_optional_user)):
+def clear_flow_tables(user: Optional[UserInfo] = Depends(get_operator_or_demo_user)):
     eng = get_engine()
     actor = user.username if user else "dashboard_operator"
     return eng.clear_flow_tables(actor=actor)
@@ -231,7 +265,7 @@ def get_flow_history(
 @app.post("/api/inject_traffic", response_model=FlowEventResponse, tags=["Detection Pipeline"])
 async def inject_traffic(
     req: InjectTrafficRequest,
-    user: Optional[UserInfo] = Depends(get_optional_user),
+    user: Optional[UserInfo] = Depends(get_operator_or_demo_user),
 ):
     eng = get_engine()
     actor = user.username if user else "stream_simulator"
@@ -243,7 +277,7 @@ async def inject_traffic(
 @app.post("/api/analyze_flow", response_model=FlowEventResponse, tags=["Detection Pipeline"])
 async def analyze_custom_flow(
     req: CustomFlowAnalyzeRequest,
-    user: Optional[UserInfo] = Depends(get_optional_user),
+    user: Optional[UserInfo] = Depends(get_operator_or_demo_user),
 ):
     eng = get_engine()
     event = eng.analyze_custom_flow(
@@ -254,6 +288,7 @@ async def analyze_custom_flow(
         protocol=req.protocol,
         dst_port=req.dst_port,
         port_sequence=req.port_sequence,
+        mitigation_policy=req.mitigation_policy,
     )
     await ws_manager.broadcast({"type": "flow_event", "data": event})
     return event
@@ -273,7 +308,7 @@ def analyze_port_entropy(req: EntropyAnalyzeRequest):
 # Federated Learning & Audit Endpoints
 # ---------------------------------------------------------------------------
 @app.post("/api/train_round", response_model=TrainRoundResponse, tags=["Federated Learning"])
-async def trigger_federated_round(user: Optional[UserInfo] = Depends(get_optional_user)):
+async def trigger_federated_round(user: Optional[UserInfo] = Depends(get_operator_or_demo_user)):
     eng = get_engine()
     actor = user.username if user else "dashboard_operator"
     res = eng.train_next_fl_round(actor=actor)
@@ -291,6 +326,23 @@ def get_federated_metrics():
 def get_audit_logs(limit: int = Query(default=50, ge=1, le=200)):
     eng = get_engine()
     return eng.db.get_audit_logs(limit=limit)
+
+
+@app.post("/api/maintenance/prune", response_model=PruneResponse, tags=["System"])
+def prune_database(
+    max_events: int = Query(default=10000, ge=100, le=500000),
+    max_audit: int = Query(default=5000, ge=50, le=100000),
+    admin: UserInfo = Depends(require_admin_user),
+):
+    eng = get_engine()
+    res = eng.db.prune_old_records(max_events=max_events, max_audit=max_audit)
+    eng.db.record_audit_log(
+        actor=admin.username,
+        action="DB_PRUNE",
+        target="SQLITE_STORE",
+        details=f"pruned_events={res['pruned_events']}, pruned_audit_logs={res['pruned_audit_logs']}",
+    )
+    return res
 
 
 # ---------------------------------------------------------------------------

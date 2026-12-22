@@ -46,11 +46,16 @@ class DistributedSDNController:
         self.switches[switch.dpid] = switch
 
     def inspect_and_mitigate(
-        self, flow_features: np.ndarray, flow_metadata: Dict[str, Any], switch_dpid: str
+        self,
+        flow_features: np.ndarray,
+        flow_metadata: Dict[str, Any],
+        switch_dpid: str,
+        mitigation_policy: str = "auto",
     ) -> Dict[str, Any]:
         """
         Receives flow telemetry, computes anomaly score via VAE reconstruction loss,
         and dynamically pushes OpenFlow flow rules if an anomaly or zero-day is detected.
+        mitigation_policy: 'auto' (DROP), 'drop', or 'quarantine' (VLAN quarantine).
         """
         start_time = time.perf_counter()
 
@@ -66,9 +71,14 @@ class DistributedSDNController:
         is_anomaly = score > self.anomaly_threshold
         mitigation_applied = False
         rule_installed = None
+        action_selected = "FORWARD"
 
         if is_anomaly:
-            rule = self.mitigation_engine.generate_mitigation_rule(flow_metadata, action="DROP")
+            if mitigation_policy == "quarantine":
+                action_selected = "QUARANTINE"
+            else:
+                action_selected = "DROP"
+            rule = self.mitigation_engine.generate_mitigation_rule(flow_metadata, action=action_selected)
             target_switch = self.switches.get(switch_dpid)
             if target_switch:
                 target_switch.add_flow_rule(rule)
@@ -85,6 +95,7 @@ class DistributedSDNController:
             "threshold": self.anomaly_threshold,
             "is_anomaly": is_anomaly,
             "mitigation_applied": mitigation_applied,
+            "mitigation_action": action_selected,
             "rule_installed": rule_installed,
             "latency_ms": latency_ms,
             "flow_meta": flow_metadata

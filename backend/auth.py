@@ -21,12 +21,13 @@ _TOKEN_TTL_SEC = 86400  # 24 hours
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
-# Built-in demo / operator registry (passwords hashed with SHA-256 + static salt)
-_SALT = "aegisnet_v2_salt_"
+# Built-in demo / operator registry (passwords hashed with PBKDF2-HMAC-SHA256)
+_SALT = os.environ.get("AEGISNET_PWD_SALT", "aegisnet_v2_salt_").encode("utf-8")
+_PBKDF2_ITERS = 100_000
 
 
 def _hash_password(password: str) -> str:
-    return hashlib.sha256((_SALT + password).encode("utf-8")).hexdigest()
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), _SALT, _PBKDF2_ITERS).hex()
 
 
 _USERS_DB: Dict[str, Dict] = {
@@ -171,3 +172,18 @@ def require_admin_user(user: UserInfo = Depends(require_authenticated_user)) -> 
             detail="Administrator privileges (SDN_ROOT_ADMIN) required for this operation",
         )
     return user
+
+
+def get_operator_or_demo_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> Optional[UserInfo]:
+    """
+    When AEGISNET_STRICT_AUTH is enabled ('1', 'true', 'yes'), requires a valid Bearer token.
+    Otherwise falls back to optional auth so local demos and tests remain frictionless.
+    """
+    strict = os.environ.get("AEGISNET_STRICT_AUTH", "false").strip().lower() in {"1", "true", "yes"}
+    if strict:
+        return require_authenticated_user(credentials)
+    if not credentials:
+        return None
+    return verify_access_token(credentials.credentials)

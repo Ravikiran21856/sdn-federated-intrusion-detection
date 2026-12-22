@@ -1,0 +1,13 @@
+.git
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+*.pt
+*.pptx
+*.docx
+*.pdf
+docs/
+~$*
+.env

@@ -42,11 +42,9 @@ def run_pipeline():
     generator = SDNTrafficGenerator(data_cfg)
     env_data = generator.generate_federated_environment()
 
-    # Preprocessing
+    # Preprocessing (privacy-preserving federated mean/std — no raw client data pooling)
     preprocessor = FlowDataPreprocessor()
-    # Fit scaler strictly on concatenated baseline benign training data (no leakage)
-    all_train_benign = np.vstack(env_data["client_train_data"])
-    preprocessor.fit(all_train_benign)
+    preprocessor.fit_federated(env_data["client_train_data"])
     preprocessor.save(os.path.join(OUTPUT_DIR, "preprocessor.joblib"))
 
     # Prepare Client DataLoaders
@@ -85,7 +83,18 @@ def run_pipeline():
 
     training_history = server.train()
     threshold = server.calibrate_global_threshold(percentile=sdn_cfg.threshold_percentile)
+    checkpoint_path = os.path.join(OUTPUT_DIR, "global_model.pt")
+    torch.save(
+        {
+            "state_dict": server.get_global_weights(),
+            "threshold": threshold,
+            "num_rounds": fed_cfg.num_rounds,
+            "round_history": training_history,
+        },
+        checkpoint_path,
+    )
     print(f"\n[+] Federated Training Complete! Calibrated Anomaly Threshold (τ): {threshold:.4f}")
+    print(f"[+] Saved global Beta-VAE checkpoint: {checkpoint_path}")
 
     # 4. Zero-Day Exploit Detection Evaluation
     print("\n[Step 3/5] Evaluating Zero-Day Detection on Unseen Network Flows...")

@@ -60,6 +60,10 @@ class CustomFlowAnalyzeRequest(BaseModel):
         default=None,
         description="Optional sequence of observed destination ports for Tier-2 Shannon entropy check",
     )
+    mitigation_policy: Literal["auto", "drop", "quarantine"] = Field(
+        default="auto",
+        description="Reactive mitigation action policy when an anomaly is detected",
+    )
 
 
 class FlowEventResponse(BaseModel):
@@ -128,6 +132,7 @@ class TrainRoundResponse(BaseModel):
     round: int
     loss: float
     threshold: float
+    dp_epsilon: Optional[float] = None
     client_losses: List[float] = Field(default_factory=list)
 
 
@@ -139,6 +144,16 @@ class ClearRulesResponse(BaseModel):
 class DeleteRuleResponse(BaseModel):
     status: str
     rule_id: str
+
+
+class ExpireRulesResponse(BaseModel):
+    expired_count: int
+    expired_rule_ids: List[str] = Field(default_factory=list)
+
+
+class PruneResponse(BaseModel):
+    pruned_events: int
+    pruned_audit_logs: int
 
 
 class EntropyAnalyzeRequest(BaseModel):
@@ -162,6 +177,7 @@ class FederatedMetricsResponse(BaseModel):
     fedprox_mu: float
     dp_clip_norm: float
     dp_noise_std: float
+    dp_epsilon: Optional[float] = None
     calibrated_threshold: float
     num_clients: int
     rounds: List[Dict[str, Any]]

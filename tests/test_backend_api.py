@@ -180,6 +180,67 @@ class TestAegisNetBackendAPI(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertGreater(len(res.json()), 0)
 
+    def test_quarantine_policy_and_rule_lifecycle_endpoints(self):
+        extreme_vec = [0.5, 500.0, 1.0, 32000.0, 40.0, 64000.0, 1000.0, 0.001, 0.0001, 0.99, 0.0, 0.4, 0.01, 10000.0, 20.0, 0.002]
+        res = self.client.post(
+            "/api/analyze_flow",
+            json={
+                "features": extreme_vec,
+                "domain_id": 2,
+                "src_ip": "198.51.100.77",
+                "dst_ip": "172.16.2.10",
+                "protocol": "TCP",
+                "dst_port": 8443,
+                "mitigation_policy": "quarantine",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["is_anomaly"])
+        self.assertEqual(data["data_plane_action"], "QUARANTINE")
+        self.assertIn("Quarantine", data["tier_resolved"])
+
+        headers = self._get_admin_headers()
+        exp = self.client.post("/api/rules/expire", headers=headers)
+        self.assertEqual(exp.status_code, 200)
+        self.assertIn("expired_count", exp.json())
+
+        prune = self.client.post("/api/maintenance/prune?max_events=500&max_audit=500", headers=headers)
+        self.assertEqual(prune.status_code, 200)
+        self.assertIn("pruned_events", prune.json())
+
+    def test_checkpoint_and_rule_db_hydration_on_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = os.path.join(tmp, "persist.db")
+            eng1 = AegisNetEngine(db_path=db_file, samples_per_client=120, warmup_rounds=1)
+            ckpt_path = os.path.join(tmp, "global_model.pt")
+            self.assertTrue(os.path.exists(ckpt_path))
+
+            ev = eng1.inject_traffic_flow("known_attack", domain_id=1)
+            self.assertTrue(ev["mitigation_applied"])
+            rule_id = ev["rule_id"]
+
+            # Boot fresh engine against same DB & checkpoint
+            eng2 = AegisNetEngine(db_path=db_file, samples_per_client=120, warmup_rounds=5)
+            self.assertEqual(eng2.current_round, 1)  # Loaded checkpoint instead of retraining 5 rounds
+            hydrated_ids = [r["rule_id"] for r in eng2.get_all_rules()]
+            self.assertIn(rule_id, hydrated_ids)
+
+    def test_strict_auth_mode(self):
+        prev = os.environ.get("AEGISNET_STRICT_AUTH")
+        os.environ["AEGISNET_STRICT_AUTH"] = "true"
+        try:
+            unauth = self.client.post("/api/train_round")
+            self.assertEqual(unauth.status_code, 401)
+            headers = self._get_admin_headers()
+            auth = self.client.post("/api/train_round", headers=headers)
+            self.assertEqual(auth.status_code, 200)
+        finally:
+            if prev is None:
+                os.environ.pop("AEGISNET_STRICT_AUTH", None)
+            else:
+                os.environ["AEGISNET_STRICT_AUTH"] = prev
+
 
 if __name__ == "__main__":
     unittest.main()

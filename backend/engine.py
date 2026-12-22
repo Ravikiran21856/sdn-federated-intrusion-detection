@@ -7,6 +7,7 @@ Coordinates the 4-Tier Defense Pipeline:
   Tier 4: Autonomous OpenFlow 1.3 SDN Mitigation + FedProx Federated Synchronization
 """
 
+import os
 import time
 import threading
 import numpy as np
@@ -20,7 +21,7 @@ from data.preprocessor import FlowDataPreprocessor
 from data.dataset import FlowDataset
 from federated.client import SDNClient
 from federated.server import FederatedServer
-from sdn.switch import OpenFlowSwitch
+from sdn.switch import OpenFlowSwitch, FlowRule
 from sdn.controller import DistributedSDNController
 from sdn.entropy import ShannonEntropyAnalyzer
 from backend.database import AegisDatabase, DEFAULT_DB_PATH
@@ -37,10 +38,19 @@ class AegisNetEngine:
         db_path: str = DEFAULT_DB_PATH,
         samples_per_client: int = 800,
         warmup_rounds: int = 3,
+        checkpoint_path: Optional[str] = None,
     ):
         self._lock = threading.RLock()
         self.start_time = time.time()
         self.db = AegisDatabase(db_path=db_path)
+        if checkpoint_path is not None:
+            self.checkpoint_path: Optional[str] = checkpoint_path
+        elif db_path != ":memory:":
+            self.checkpoint_path = os.path.join(
+                os.path.dirname(os.path.abspath(db_path)), "global_model.pt"
+            )
+        else:
+            self.checkpoint_path = None
 
         self.model_cfg = ModelConfig()
         self.fed_cfg = FederatedConfig()
@@ -51,13 +61,12 @@ class AegisNetEngine:
         np.random.seed(self.data_cfg.seed)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-        # 1. Baseline Traffic Generator & Preprocessor
+        # 1. Baseline Traffic Generator & Privacy-Preserving Federated Preprocessor
         self.generator = SDNTrafficGenerator(self.data_cfg)
         env_data = self.generator.generate_federated_environment()
 
         self.preprocessor = FlowDataPreprocessor()
-        train_baseline = np.vstack(env_data["client_train_data"])
-        self.preprocessor.fit(train_baseline)
+        self.preprocessor.fit_federated(env_data["client_train_data"])
 
         # 2. Federated Learning Clients & Server (FedProx + Local DP)
         self.client_loaders = []
@@ -73,15 +82,24 @@ class AegisNetEngine:
         self.server = FederatedServer(self.clients, self.model_cfg, self.fed_cfg, self.device)
 
         self.current_round = 0
-        for r in range(1, warmup_rounds + 1):
-            loss = self.server.train_round(r)
-            self.current_round = r
-            self.threshold = self.server.calibrate_global_threshold(self.sdn_cfg.threshold_percentile)
-            hist_entry = self.server.round_history[-1]
-            self.db.record_fl_round(r, loss, hist_entry["client_losses"], self.threshold)
+        loaded_ckpt = self._load_checkpoint()
+        if not loaded_ckpt:
+            for r in range(1, warmup_rounds + 1):
+                loss = self.server.train_round(r)
+                self.current_round = r
+                self.threshold = self.server.calibrate_global_threshold(self.sdn_cfg.threshold_percentile)
+                hist_entry = self.server.round_history[-1]
+                self.db.record_fl_round(
+                    r,
+                    loss,
+                    hist_entry["client_losses"],
+                    self.threshold,
+                    dp_epsilon=hist_entry.get("dp_epsilon"),
+                )
 
-        if warmup_rounds == 0:
-            self.threshold = self.server.calibrate_global_threshold(self.sdn_cfg.threshold_percentile)
+            if warmup_rounds == 0:
+                self.threshold = self.server.calibrate_global_threshold(self.sdn_cfg.threshold_percentile)
+            self._save_checkpoint()
 
         # 3. Distributed SDN Controllers, Switches, and Tier-2 Shannon Entropy Analyzer
         self.entropy_analyzer = ShannonEntropyAnalyzer(low_entropy_threshold=1.0, high_entropy_threshold=3.5)
@@ -109,13 +127,86 @@ class AegisNetEngine:
             self.domain_controllers.append(ctrl)
             self.switches.append(sw)
 
+        hydrated_rules = self._hydrate_rules_from_db()
+
         self.event_history: List[Dict[str, Any]] = []
         self.db.record_audit_log(
             actor="SYSTEM",
             action="ENGINE_BOOT",
             target="AEGISNET_CORE",
-            details=f"Initialized {self.fed_cfg.num_clients} SDN domains, {warmup_rounds} FL warmup rounds, tau={self.threshold:.4f}",
+            details=(
+                f"Initialized {self.fed_cfg.num_clients} SDN domains, "
+                f"fl_round={self.current_round} (checkpoint={'loaded' if loaded_ckpt else 'trained'}), "
+                f"hydrated_rules={hydrated_rules}, tau={self.threshold:.4f}"
+            ),
         )
+
+    def _save_checkpoint(self):
+        if not self.checkpoint_path:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.checkpoint_path)), exist_ok=True)
+        torch.save(
+            {
+                "state_dict": self.server.get_global_weights(),
+                "threshold": float(self.threshold),
+                "current_round": self.current_round,
+                "round_history": self.server.round_history,
+                "preprocessor_mean": self.preprocessor.mean_,
+                "preprocessor_scale": self.preprocessor.scale_,
+                "model_input_dim": self.model_cfg.input_dim,
+            },
+            self.checkpoint_path,
+        )
+
+    def _load_checkpoint(self) -> bool:
+        if not self.checkpoint_path or not os.path.exists(self.checkpoint_path):
+            return False
+        try:
+            ckpt = torch.load(self.checkpoint_path, map_location=self.device, weights_only=False)
+            if ckpt.get("model_input_dim") != self.model_cfg.input_dim:
+                return False
+            self.server.global_model.load_state_dict(ckpt["state_dict"])
+            weights = self.server.get_global_weights()
+            for client in self.clients:
+                client.set_weights(weights)
+            self.threshold = float(ckpt["threshold"])
+            self.server.global_threshold = self.threshold
+            self.current_round = int(ckpt.get("current_round", 0))
+            self.server.round_history = list(ckpt.get("round_history", []))
+            if ckpt.get("preprocessor_mean") is not None and ckpt.get("preprocessor_scale") is not None:
+                self.preprocessor.mean_ = np.asarray(ckpt["preprocessor_mean"], dtype=np.float64)
+                self.preprocessor.scale_ = np.asarray(ckpt["preprocessor_scale"], dtype=np.float64)
+            return True
+        except Exception:
+            return False
+
+    def _hydrate_rules_from_db(self) -> int:
+        switch_map = {sw.name: sw for sw in self.switches}
+        now = time.time()
+        hydrated = 0
+        for row in self.db.get_active_rules():
+            sw = switch_map.get(row["switch"])
+            if sw is None:
+                continue
+            created_epoch = float(row.get("created_epoch") or 0.0)
+            ttl = int(row.get("ttl") or self.sdn_cfg.idle_timeout)
+            if created_epoch > 0 and (now - created_epoch) >= ttl:
+                self.db.deactivate_rule(row["rule_id"])
+                continue
+            rule = FlowRule(
+                rule_id=row["rule_id"],
+                priority=int(row["priority"]),
+                match=row["match"],
+                action=row["action"],
+                created_at=created_epoch if created_epoch > 0 else now,
+                idle_timeout=ttl,
+                hard_timeout=max(ttl, self.sdn_cfg.hard_timeout),
+                packet_count=int(row["packet_count"]),
+                byte_count=int(row["byte_count"]),
+            )
+            sw.add_flow_rule(rule)
+            hydrated += 1
+        return hydrated
 
     def _run_four_tier_pipeline(
         self,
@@ -123,6 +214,7 @@ class AegisNetEngine:
         domain_id: int,
         flow_meta: Dict[str, Any],
         port_sequence: Optional[List[int]] = None,
+        mitigation_policy: str = "auto",
     ) -> Dict[str, Any]:
         """
         Shared 4-Tier progressive flow inspection and SDN reactive mitigation pipeline.
@@ -213,7 +305,12 @@ class AegisNetEngine:
             )
 
         # Tier 3 & Tier 4: Deep Beta-VAE Inference + Autonomous OpenFlow Mitigation
-        res = ctrl.inspect_and_mitigate(features, flow_meta, sw.dpid)
+        res = ctrl.inspect_and_mitigate(
+            features,
+            flow_meta,
+            sw.dpid,
+            mitigation_policy=mitigation_policy,
+        )
         data_action = sw.process_packet(pkt)
         if not res["is_anomaly"] and data_action == "TABLE_MISS":
             data_action = "FORWARD"
@@ -225,7 +322,14 @@ class AegisNetEngine:
                     self._sync_rule_to_db(sw, rule)
                     break
 
-        tier_label = "Tier 4 (OpenFlow Drop)" if res["mitigation_applied"] else "Tier 3 (Beta-VAE)"
+        if res["mitigation_applied"]:
+            tier_label = (
+                f"Tier 4 (VLAN {self.sdn_cfg.quarantine_vlan} Quarantine)"
+                if res.get("mitigation_action") == "QUARANTINE"
+                else "Tier 4 (OpenFlow Drop)"
+            )
+        else:
+            tier_label = "Tier 3 (Beta-VAE)"
         latency_ms = round(max(res["latency_ms"], (time.perf_counter() - start_perf) * 1000.0), 3)
 
         return self._finalize_event(
@@ -254,6 +358,7 @@ class AegisNetEngine:
                 "byte_count": rule.byte_count,
                 "ttl": rule.idle_timeout,
                 "created_at": time.strftime("%H:%M:%S", time.localtime(rule.created_at)),
+                "created_epoch": float(rule.created_at),
             }
         )
 
@@ -361,6 +466,7 @@ class AegisNetEngine:
         protocol: str,
         dst_port: int,
         port_sequence: Optional[List[int]] = None,
+        mitigation_policy: str = "auto",
     ) -> Dict[str, Any]:
         """
         Inspects a caller-supplied 16-feature flow telemetry vector directly.
@@ -374,11 +480,18 @@ class AegisNetEngine:
                 "dst_port": dst_port,
                 "traffic_type": "Custom Telemetry Flow",
             }
-            return self._run_four_tier_pipeline(feat_arr, domain_id, flow_meta, port_sequence=port_sequence)
+            return self._run_four_tier_pipeline(
+                feat_arr,
+                domain_id,
+                flow_meta,
+                port_sequence=port_sequence,
+                mitigation_policy=mitigation_policy,
+            )
 
     def train_next_fl_round(self, actor: str = "operator") -> Dict[str, Any]:
         """
-        Runs the next FedProx Federated Learning round across all domains and recalibrates tau.
+        Runs the next FedProx Federated Learning round across all domains, recalibrates tau,
+        and persists the updated global checkpoint.
         """
         with self._lock:
             self.current_round += 1
@@ -391,19 +504,29 @@ class AegisNetEngine:
                 ctrl.model.load_state_dict(global_weights)
                 ctrl.anomaly_threshold = self.threshold
 
-            client_losses = self.server.round_history[-1]["client_losses"]
-            self.db.record_fl_round(self.current_round, loss, client_losses, self.threshold)
+            hist_entry = self.server.round_history[-1]
+            client_losses = hist_entry["client_losses"]
+            dp_epsilon = hist_entry.get("dp_epsilon")
+            self.db.record_fl_round(
+                self.current_round,
+                loss,
+                client_losses,
+                self.threshold,
+                dp_epsilon=dp_epsilon,
+            )
+            self._save_checkpoint()
             self.db.record_audit_log(
                 actor=actor,
                 action="FL_TRAIN_ROUND",
                 target=f"Round-{self.current_round}",
-                details=f"avg_loss={loss:.4f}, threshold={self.threshold:.4f}",
+                details=f"avg_loss={loss:.4f}, threshold={self.threshold:.4f}, dp_epsilon={dp_epsilon}",
             )
 
             return {
                 "round": self.current_round,
                 "loss": round(float(loss), 4),
                 "threshold": round(float(self.threshold), 4),
+                "dp_epsilon": dp_epsilon,
                 "client_losses": [round(float(x), 4) for x in client_losses],
             }
 
@@ -490,14 +613,35 @@ class AegisNetEngine:
             )
             return {"status": "cleared", "cleared_rules": cleared_count}
 
+    def expire_stale_rules(self, now: Optional[float] = None, actor: str = "SYSTEM_TTL_REAPER") -> Dict[str, Any]:
+        """Sweeps all OpenFlow switches and SQLite to deactivate expired rules."""
+        with self._lock:
+            expired_ids: List[str] = []
+            for sw in self.switches:
+                expired_ids.extend(sw.expire_stale_rules(now=now))
+            for rule_id in expired_ids:
+                self.db.deactivate_rule(rule_id)
+            if expired_ids:
+                self.db.record_audit_log(
+                    actor=actor,
+                    action="EXPIRE_RULES",
+                    target="ALL_SWITCHES",
+                    details=f"Expired {len(expired_ids)} stale OpenFlow rules: {', '.join(expired_ids[:10])}",
+                )
+            return {"expired_count": len(expired_ids), "expired_rule_ids": expired_ids}
+
     def get_federated_metrics(self) -> Dict[str, Any]:
         with self._lock:
+            dp_eps = None
+            if self.server.round_history:
+                dp_eps = self.server.round_history[-1].get("dp_epsilon")
             return {
                 "current_round": self.current_round,
                 "aggregation_method": self.fed_cfg.aggregation_method,
                 "fedprox_mu": self.fed_cfg.fedprox_mu,
                 "dp_clip_norm": self.fed_cfg.dp_clip_norm,
                 "dp_noise_std": self.fed_cfg.dp_noise_std,
+                "dp_epsilon": dp_eps,
                 "calibrated_threshold": round(float(self.threshold), 4),
                 "num_clients": self.fed_cfg.num_clients,
                 "rounds": self.server.round_history,

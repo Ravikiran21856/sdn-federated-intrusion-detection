@@ -18,11 +18,20 @@ An end-to-end distributed network security framework combining **Federated Learn
 ### 💻 1-Click Launch on Windows:
 Double-click `START_DEMO.bat` (or run `python run_demo.py`) to automatically boot the server and open your browser!
 
-### 💻 Run Locally via Terminal:
+### 💻 Run Locally via Terminal (FastAPI Backend):
 ```bash
-python web/app.py 8080
+pip install -r requirements.txt
+python -m backend.main 8080
 ```
-Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** to interact with live PyTorch Beta-VAE inference and OVS line-rate flow tables.
+Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** for the dashboard and **[http://127.0.0.1:8080/docs](http://127.0.0.1:8080/docs)** for Swagger UI. *(See [`.env.example`](.env.example) for `AEGISNET_STRICT_AUTH`, `AEGISNET_CORS_ORIGINS`, `AEGISNET_DB_PATH`, and `AEGISNET_TTL_SWEEP_SEC`.)*
+
+*(On Windows with multiple Python versions where `torch`/`fastapi` are installed under Python 3.14, run `py -3.14 -m backend.main 8080`.)*
+
+### 🐳 Run with Docker:
+```bash
+docker build -t aegisnet .
+docker run --rm -p 8080:8080 --env-file .env.example aegisnet
+```
 
 ### 🔐 Admin Portal Credentials:
 - **Username**: `admin`
@@ -92,27 +101,43 @@ This repository is equipped with complete, publication-grade academic documentat
 
 ```
 ├── config.py                 # System hyperparameters (FL rounds, DP noise, SDN timeouts)
+├── backend/
+│   ├── main.py               # FastAPI server, REST endpoints, WebSocket stream, TTL reaper
+│   ├── engine.py             # 4-tier defense engine, checkpointing, rule DB hydration
+│   ├── database.py           # Thread-safe SQLite WAL store, migrations & retention pruning
+│   ├── auth.py               # PBKDF2-HMAC-SHA256 auth, HMAC Bearer tokens, RBAC
+│   └── schemas.py            # Pydantic v2 request/response schemas
 ├── data/
 │   ├── generator.py          # Synthetic InSDN/CIC-IDS flow generator (Benign, Known, Zero-Day)
-│   ├── preprocessor.py       # Z-score normalization fitted strictly on baseline traffic
+│   ├── loader.py             # CIC-IDS2017 / InSDN CSV dataset loader
+│   ├── preprocessor.py       # Privacy-preserving federated Z-score normalization
 │   └── dataset.py            # PyTorch Dataset wrapper
 ├── models/
 │   ├── autoencoder.py        # Deep Beta-VAE with reparameterization trick
 │   └── loss.py               # Reconstruction MSE + Beta-weighted KL-Divergence ELBO
 ├── federated/
 │   ├── client.py             # SDN Local Client with FedProx proximal regularization
-│   ├── server.py             # Central Federated Aggregator
-│   └── secure_agg.py         # L2 gradient clipping and Gaussian Differential Privacy
+│   ├── server.py             # Central Federated Aggregator (broadcast + DP accounting)
+│   └── secure_agg.py         # L2 clipping & Gaussian DP (BatchNorm buffers preserved)
 ├── sdn/
-│   ├── switch.py             # OpenFlow 1.3 vSwitch (OVS model, flow table matching)
-│   ├── mitigation.py         # Reactive mitigation policy generator (OpenFlow FlowMod)
+│   ├── switch.py             # OpenFlow 1.3 vSwitch (OVS model, flow table & TTL expiration)
+│   ├── entropy.py            # Tier-2 Shannon port entropy triage analyzer
+│   ├── mitigation.py         # Reactive mitigation policy generator (DROP / QUARANTINE)
 │   └── controller.py         # Distributed SDN Controller (Ryu / ONOS abstraction)
 ├── evaluation/
 │   ├── metrics.py            # Comprehensive evaluation (Zero-day recall, ROC-AUC, FPR)
+│   ├── ablation.py           # Benchmark: FedProx+LDP vs FedProx vs FedAvg vs Isolation Forest
 │   └── visualize.py          # Publication-ready plots (Convergence, ROC, Distributions)
 ├── tests/
-│   └── test_pipeline.py      # Unit & integration test suite
-├── output/                   # Generated charts, metrics JSON, and preprocessor state
+│   ├── test_pipeline.py      # Core ML, FL, DP, CSV loader, and SDN unit tests
+│   └── test_backend_api.py   # FastAPI REST, WebSocket, RBAC, checkpoint & TTL tests
+├── web/
+│   ├── index.html            # Live SOC dashboard (WebSocket + Bearer auth + fallback)
+│   └── app.py                # Legacy zero-dependency stdlib HTTP server fallback
+├── output/                   # Generated charts, metrics JSON, model checkpoint, SQLite DB
+├── Dockerfile                # Containerized deployment spec
+├── .github/workflows/ci.yml  # Automated test suite CI workflow
+├── .env.example              # Backend environment configuration template
 └── run_simulation.py         # End-to-end execution script
 ```
 
@@ -131,9 +156,10 @@ pip install torch numpy scikit-learn matplotlib joblib
 python -m unittest discover tests
 ```
 
-### 3. Run the Full Simulation
+### 3. Run the Full Simulation & Ablation Benchmark
 ```bash
 python run_simulation.py
+python -m evaluation.ablation
 ```
 
 The script will:

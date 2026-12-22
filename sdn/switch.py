@@ -72,6 +72,23 @@ class OpenFlowSwitch:
         self.forwarded_packets += 1
         return "TABLE_MISS"
 
+    def expire_stale_rules(self, now: Optional[float] = None) -> List[str]:
+        """
+        Removes rules whose idle_timeout or hard_timeout has elapsed.
+        Returns the list of expired rule_ids.
+        """
+        current_time = time.time() if now is None else now
+        kept: List[FlowRule] = []
+        expired_ids: List[str] = []
+        for rule in self.flow_table:
+            age = current_time - rule.created_at
+            if age >= rule.hard_timeout or age >= rule.idle_timeout:
+                expired_ids.append(rule.rule_id)
+            else:
+                kept.append(rule)
+        self.flow_table = kept
+        return expired_ids
+
     def get_flow_statistics(self) -> List[Dict[str, Any]]:
         """
         Emulates OFPST_FLOW_REPLY telemetry response.

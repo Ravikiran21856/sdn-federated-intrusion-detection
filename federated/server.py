@@ -84,15 +84,22 @@ class FederatedServer:
             client_updates.append((weights, n_samples))
             client_losses.append(loss)
 
-        # Aggregate updates
+        # Aggregate updates & broadcast newly aggregated global weights back to clients
         new_global_weights = self.aggregate_weights(client_updates)
         self.global_model.load_state_dict(new_global_weights)
+        for client in self.clients:
+            client.set_weights(new_global_weights)
 
         avg_loss = float(np.mean(client_losses))
+        dp_eps = self.sec_agg.estimate_epsilon(
+            num_rounds=round_num,
+            num_clients=len(self.clients),
+        )
         self.round_history.append({
             "round": round_num,
             "avg_client_loss": avg_loss,
-            "client_losses": client_losses
+            "client_losses": client_losses,
+            "dp_epsilon": None if dp_eps == float("inf") else dp_eps,
         })
         return avg_loss
 

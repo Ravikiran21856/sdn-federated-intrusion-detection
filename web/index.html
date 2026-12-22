@@ -1364,11 +1364,20 @@
             handleEventUI(simEvent);
         }
 
+        function getAuthHeaders(extra = {}) {
+            const headers = Object.assign({}, extra);
+            const token = localStorage.getItem('aegis_token');
+            if (token) {
+                headers['Authorization'] = `Bearer ${token}`;
+            }
+            return headers;
+        }
+
         async function processFlow(type, domain) {
             try {
                 const res = await fetch('/api/inject_traffic', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ type: type, domain: domain })
                 });
                 if (!res.ok) throw new Error("API not reachable");
@@ -1581,13 +1590,14 @@
                 const rules = await res.json();
                 if (rules && rules.length > 0) {
                     liveRules = rules.map(r => ({
+                        rule_id: r.rule_id,
                         switch: r.switch,
                         match: r.match,
                         priority: r.priority,
                         action: r.action,
-                        packet_count: r.packet_count || 12,
-                        delta: 2,
-                        ttl: 30,
+                        packet_count: r.packet_count || 0,
+                        delta: 0,
+                        ttl: typeof r.ttl === 'number' ? r.ttl : 300,
                         isNew: false
                     }));
                     document.getElementById('badge-rules').innerText = liveRules.length;
@@ -1605,7 +1615,7 @@
             btn.innerHTML = `<span class="animate-spin">🔄</span> Syncing Weights Across Domains...`;
 
             try {
-                const res = await fetch('/api/train_round', { method: 'POST' });
+                const res = await fetch('/api/train_round', { method: 'POST', headers: getAuthHeaders() });
                 const data = await res.json();
                 btn.innerHTML = `<span>✔</span> Round ${data.round} Completed (Loss: ${data.loss.toFixed(4)})`;
                 setTimeout(() => {
@@ -1622,7 +1632,7 @@
         async function clearRules() {
             if (!requireAdmin("purge OpenFlow tables")) return;
             try {
-                await fetch('/api/clear_rules', { method: 'POST' });
+                await fetch('/api/clear_rules', { method: 'POST', headers: getAuthHeaders() });
             } catch (e) {}
 
             chartLabels = [];
@@ -1739,6 +1749,9 @@
                     if (data.success) {
                         isAdmin = true;
                         localStorage.setItem('aegis_admin', 'true');
+                        if (data.token) {
+                            localStorage.setItem('aegis_token', data.token);
+                        }
                         updateAuthUI();
                         closeLoginModal();
                         return;
@@ -1762,6 +1775,7 @@
         function logoutAdmin() {
             isAdmin = false;
             localStorage.removeItem('aegis_admin');
+            localStorage.removeItem('aegis_token');
             updateAuthUI();
         }
 
@@ -1777,6 +1791,36 @@
             document.getElementById('target-domain').value = id;
         }
 
+        let telemetrySocket = null;
+        function connectTelemetryWebSocket() {
+            if (!window.WebSocket || !location.host) return;
+            try {
+                const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+                telemetrySocket = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
+                telemetrySocket.onmessage = (evt) => {
+                    try {
+                        const msg = JSON.parse(evt.data);
+                        if (msg.type === 'status_snapshot' && msg.data) {
+                            document.getElementById('badge-fl-round').innerText = msg.data.fl_round;
+                            document.getElementById('badge-threshold').innerText = msg.data.threshold;
+                            document.getElementById('chart-threshold').innerText = msg.data.threshold;
+                        } else if (msg.type === 'fl_round_completed' && msg.data) {
+                            document.getElementById('badge-fl-round').innerText = msg.data.round;
+                            document.getElementById('badge-threshold').innerText = msg.data.threshold;
+                            document.getElementById('chart-threshold').innerText = msg.data.threshold;
+                        } else if (msg.type === 'rules_expired') {
+                            fetchRules();
+                        }
+                    } catch (_) {}
+                };
+                telemetrySocket.onclose = () => {
+                    telemetrySocket = null;
+                };
+            } catch (_) {
+                telemetrySocket = null;
+            }
+        }
+
         // Instant Initialization without waiting for heavy external assets
         function bootDashboard() {
             try {
@@ -1787,6 +1831,7 @@
             checkAdminSession();
             fetchStatus();
             fetchRules();
+            connectTelemetryWebSocket();
 
             // Ambient continuous packet photon stream (every 380ms)
             if (ambientTimer) clearInterval(ambientTimer);
