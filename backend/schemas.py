@@ -250,3 +250,86 @@ class HealthResponse(BaseModel):
     threshold: float
     uptime_sec: float
     active_ws_clients: int
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+    confirm_new_password: Optional[str] = Field(default=None, max_length=128)
+
+    @field_validator("confirm_new_password")
+    @classmethod
+    def check_new_passwords_match(cls, v: Optional[str], info) -> Optional[str]:
+        if v is not None and "new_password" in info.data and v != info.data["new_password"]:
+            raise ValueError("New passwords do not match")
+        return v
+
+
+class PublicUserRecord(BaseModel):
+    username: str
+    email: Optional[str] = None
+    display_name: str
+    role: str
+    permissions: List[str]
+    created_at: str
+    last_login_at: Optional[str] = None
+
+
+class CreateRuleRequest(BaseModel):
+    domain_id: int = Field(default=1, ge=1, le=3, description="Target SDN Domain (1..3)")
+    src_ip: str = Field(..., min_length=3, max_length=64)
+    dst_ip: str = Field(..., min_length=3, max_length=64)
+    protocol: Literal["TCP", "UDP", "ICMP"] = Field(default="TCP")
+    dst_port: int = Field(default=443, ge=0, le=65535)
+    action: Literal["DROP", "QUARANTINE", "FORWARD"] = Field(default="DROP")
+    priority: int = Field(default=65535, ge=1, le=65535)
+    ttl: int = Field(default=300, ge=5, le=86400)
+
+
+class BatchFlowAnalyzeRequest(BaseModel):
+    flows: List[CustomFlowAnalyzeRequest] = Field(..., min_length=1, max_length=256)
+
+
+class BatchFlowAnalyzeResponse(BaseModel):
+    total_analyzed: int
+    anomalies_detected: int
+    mitigations_applied: int
+    results: List[FlowEventResponse]
+
+
+class DatasetEvalRequest(BaseModel):
+    csv_path: Optional[str] = Field(
+        default=None,
+        description="Optional path to CIC-IDS2017/InSDN CSV file; uses synthetic multi-domain benchmark if omitted",
+    )
+    num_samples: int = Field(default=400, ge=50, le=10000)
+
+
+class DatasetEvalResponse(BaseModel):
+    source: str
+    sample_count: int
+    threshold: float
+    metrics: Dict[str, Any]
+
+
+class TelemetrySummaryResponse(BaseModel):
+    total_events: int
+    anomalies_detected: int
+    benign_count: int
+    zero_day_count: int
+    avg_latency_ms: float
+    active_rules_count: int
+    total_forwarded: int
+    total_dropped: int
+    fl_round: int
+    threshold: float
+    domain_breakdown: List[Dict[str, Any]]
+    tier_breakdown: List[Dict[str, Any]]
+
+
+class CheckpointResponse(BaseModel):
+    status: str
+    checkpoint_path: Optional[str] = None
+    preprocessor_path: Optional[str] = None
+    fl_round: int
+    threshold: float

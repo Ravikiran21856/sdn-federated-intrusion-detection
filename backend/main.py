@@ -10,10 +10,10 @@ import json
 import time
 import asyncio
 from contextlib import asynccontextmanager
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Dict, Any
 from fastapi import FastAPI, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 
@@ -27,6 +27,7 @@ from backend.database import DEFAULT_DB_PATH
 from backend.auth import (
     authenticate_user,
     register_user,
+    change_user_password,
     create_access_token,
     revoke_token,
     check_login_rate_limit,
@@ -39,11 +40,20 @@ from backend.auth import (
 from backend.schemas import (
     LoginRequest,
     SignupRequest,
+    ChangePasswordRequest,
+    PublicUserRecord,
     LoginResponse,
     LogoutResponse,
     UserInfo,
     InjectTrafficRequest,
     CustomFlowAnalyzeRequest,
+    BatchFlowAnalyzeRequest,
+    BatchFlowAnalyzeResponse,
+    CreateRuleRequest,
+    DatasetEvalRequest,
+    DatasetEvalResponse,
+    TelemetrySummaryResponse,
+    CheckpointResponse,
     FlowEventResponse,
     SystemStatusResponse,
     FlowRuleResponse,
@@ -275,6 +285,27 @@ def get_current_operator(user: UserInfo = Depends(require_authenticated_user)):
     return user
 
 
+@app.post("/api/auth/change-password", response_model=LogoutResponse, tags=["Authentication"])
+def update_operator_password(
+    req: ChangePasswordRequest,
+    user: UserInfo = Depends(require_authenticated_user),
+):
+    eng = get_engine()
+    if not change_user_password(eng.db, user.username, req.current_password, req.new_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect.",
+        )
+    eng.db.record_audit_log(user.username, "PASSWORD_CHANGED", "AUTH", "Operator updated password")
+    return LogoutResponse(success=True, message="Password updated successfully.")
+
+
+@app.get("/api/users", response_model=List[PublicUserRecord], tags=["Authentication"])
+def list_operators(admin: UserInfo = Depends(require_admin_user)):
+    eng = get_engine()
+    return eng.db.list_users()
+
+
 # ---------------------------------------------------------------------------
 # Telemetry, Rules & Mitigation Endpoints
 # ---------------------------------------------------------------------------
@@ -288,6 +319,27 @@ def get_system_status():
 def list_openflow_rules():
     eng = get_engine()
     return eng.get_all_rules()
+
+
+@app.post("/api/rules", response_model=FlowRuleResponse, status_code=status.HTTP_201_CREATED, tags=["OpenFlow Rules"])
+async def install_manual_rule(
+    req: CreateRuleRequest,
+    admin: UserInfo = Depends(require_admin_user),
+):
+    eng = get_engine()
+    rule = eng.install_manual_rule(
+        domain_id=req.domain_id,
+        src_ip=req.src_ip,
+        dst_ip=req.dst_ip,
+        protocol=req.protocol,
+        dst_port=req.dst_port,
+        action=req.action,
+        priority=req.priority,
+        ttl=req.ttl,
+        actor=admin.username,
+    )
+    await ws_manager.broadcast({"type": "rule_installed", "data": rule})
+    return rule
 
 
 @app.delete("/api/rules/{rule_id}", response_model=DeleteRuleResponse, tags=["OpenFlow Rules"])
@@ -357,6 +409,60 @@ async def analyze_custom_flow(
     return event
 
 
+@app.post("/api/analyze_batch", response_model=BatchFlowAnalyzeResponse, tags=["Detection Pipeline"])
+async def analyze_batch_flows(
+    req: BatchFlowAnalyzeRequest,
+    user: Optional[UserInfo] = Depends(get_operator_or_demo_user),
+):
+    eng = get_engine()
+    results = [
+        eng.analyze_custom_flow(
+            features=item.features,
+            domain_id=item.domain_id,
+            src_ip=item.src_ip,
+            dst_ip=item.dst_ip,
+            protocol=item.protocol,
+            dst_port=item.dst_port,
+            port_sequence=item.port_sequence,
+            mitigation_policy=item.mitigation_policy,
+        )
+        for item in req.flows
+    ]
+    anomalies = sum(1 for r in results if r["is_anomaly"])
+    mitigations = sum(1 for r in results if r["mitigation_applied"])
+    await ws_manager.broadcast(
+        {
+            "type": "batch_analyzed",
+            "data": {
+                "total_analyzed": len(results),
+                "anomalies_detected": anomalies,
+                "mitigations_applied": mitigations,
+            },
+        }
+    )
+    return BatchFlowAnalyzeResponse(
+        total_analyzed=len(results),
+        anomalies_detected=anomalies,
+        mitigations_applied=mitigations,
+        results=results,
+    )
+
+
+@app.post("/api/dataset/evaluate", response_model=DatasetEvalResponse, tags=["Detection Pipeline"])
+def evaluate_dataset(
+    req: DatasetEvalRequest,
+    user: Optional[UserInfo] = Depends(get_operator_or_demo_user),
+):
+    eng = get_engine()
+    actor = user.username if user else "operator"
+    try:
+        return eng.evaluate_dataset(csv_path=req.csv_path, num_samples=req.num_samples, actor=actor)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.post("/api/entropy/analyze", response_model=EntropyAnalyzeResponse, tags=["Detection Pipeline"])
 def analyze_port_entropy(req: EntropyAnalyzeRequest):
     eng = get_engine()
@@ -383,6 +489,46 @@ async def trigger_federated_round(user: Optional[UserInfo] = Depends(get_operato
 def get_federated_metrics():
     eng = get_engine()
     return eng.get_federated_metrics()
+
+
+@app.get("/api/metrics/summary", response_model=TelemetrySummaryResponse, tags=["Telemetry"])
+def get_telemetry_summary():
+    eng = get_engine()
+    return eng.get_telemetry_summary()
+
+
+@app.get("/api/export/events.csv", tags=["Telemetry"])
+def export_events_csv(limit: int = Query(default=500, ge=1, le=5000)):
+    eng = get_engine()
+    csv_body = eng.export_events_csv(limit=limit)
+    return Response(
+        content=csv_body,
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="aegisnet_events.csv"'},
+    )
+
+
+@app.get("/api/export/rules.json", tags=["OpenFlow Rules"])
+def export_rules_json():
+    eng = get_engine()
+    rules_body = json.dumps(eng.get_all_rules(), indent=2)
+    return Response(
+        content=rules_body,
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="aegisnet_openflow_rules.json"'},
+    )
+
+
+@app.post("/api/model/checkpoint", response_model=CheckpointResponse, tags=["Federated Learning"])
+def save_model_checkpoint(admin: UserInfo = Depends(require_admin_user)):
+    eng = get_engine()
+    return eng.save_checkpoint_bundle(actor=admin.username)
+
+
+@app.get("/api/ablation", response_model=List[Dict[str, Any]], tags=["Federated Learning"])
+def get_ablation_benchmarks():
+    eng = get_engine()
+    return eng.get_ablation_benchmarks()
 
 
 @app.get("/api/audit", response_model=List[AuditLogEntry], tags=["System"])

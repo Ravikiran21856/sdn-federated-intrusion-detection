@@ -323,6 +323,102 @@ class TestAegisNetBackendAPI(unittest.TestCase):
         after_logout = self.client.get("/api/auth/me", headers=email_headers)
         self.assertEqual(after_logout.status_code, 401)
 
+    def test_manual_rule_batch_summary_exports_and_user_management(self):
+        headers = self._get_admin_headers()
+
+        # 1. Admin installs a manual OpenFlow rule
+        rule_res = self.client.post(
+            "/api/rules",
+            headers=headers,
+            json={
+                "domain_id": 1,
+                "src_ip": "198.51.100.200",
+                "dst_ip": "172.16.1.10",
+                "protocol": "TCP",
+                "dst_port": 22,
+                "action": "DROP",
+                "priority": 65000,
+                "ttl": 120,
+            },
+        )
+        self.assertEqual(rule_res.status_code, 201)
+        created_rule_id = rule_res.json()["rule_id"]
+        self.assertTrue(created_rule_id.startswith("manual_"))
+
+        # 2. Batch flow analysis
+        benign_vec = [5.0, 20.0, 22.0, 11000.0, 21000.0, 6400.0, 8.4, 0.12, 0.03, 0.04, 0.04, 0.0, 0.92, 640.0, 704.0, 0.91]
+        extreme_vec = [0.5, 500.0, 1.0, 32000.0, 40.0, 64000.0, 1000.0, 0.001, 0.0001, 0.99, 0.0, 0.4, 0.01, 10000.0, 20.0, 0.002]
+        batch_res = self.client.post(
+            "/api/analyze_batch",
+            json={
+                "flows": [
+                    {"features": benign_vec, "domain_id": 1, "src_ip": "10.1.5.10", "dst_port": 80},
+                    {"features": extreme_vec, "domain_id": 2, "src_ip": "203.0.113.55", "dst_port": 443},
+                ]
+            },
+        )
+        self.assertEqual(batch_res.status_code, 200)
+        b_data = batch_res.json()
+        self.assertEqual(b_data["total_analyzed"], 2)
+        self.assertGreaterEqual(b_data["anomalies_detected"], 1)
+
+        # 3. Telemetry summary & exports
+        summary = self.client.get("/api/metrics/summary")
+        self.assertEqual(summary.status_code, 200)
+        self.assertGreater(summary.json()["total_events"], 0)
+
+        csv_res = self.client.get("/api/export/events.csv?limit=20")
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertIn("anomaly_score", csv_res.text)
+
+        rules_export = self.client.get("/api/export/rules.json")
+        self.assertEqual(rules_export.status_code, 200)
+        self.assertIn(created_rule_id, rules_export.text)
+
+        # 4. Dataset evaluation & checkpoint save
+        eval_res = self.client.post("/api/dataset/evaluate", json={"num_samples": 120})
+        self.assertEqual(eval_res.status_code, 200)
+        self.assertIn("roc_auc", eval_res.json()["metrics"])
+
+        ckpt_res = self.client.post("/api/model/checkpoint", headers=headers)
+        self.assertEqual(ckpt_res.status_code, 200)
+        self.assertEqual(ckpt_res.json()["status"], "saved")
+        self.assertTrue(os.path.exists(ckpt_res.json()["checkpoint_path"]))
+
+        ablation_res = self.client.get("/api/ablation")
+        self.assertEqual(ablation_res.status_code, 200)
+        self.assertIsInstance(ablation_res.json(), list)
+
+        # 5. Users list & self-service password change
+        users_res = self.client.get("/api/users", headers=headers)
+        self.assertEqual(users_res.status_code, 200)
+        self.assertTrue(any(u["username"] == "admin" for u in users_res.json()))
+
+        self.client.post(
+            "/api/signup",
+            json={
+                "username": "pw_user",
+                "email": "pw_user@example.com",
+                "display_name": "Password Tester",
+                "password": "OldPassword1",
+                "confirm_password": "OldPassword1",
+            },
+        )
+        pw_login = self.client.post("/api/login", json={"username": "pw_user", "password": "OldPassword1"})
+        pw_headers = {"Authorization": f"Bearer {pw_login.json()['token']}"}
+        chg = self.client.post(
+            "/api/auth/change-password",
+            headers=pw_headers,
+            json={
+                "current_password": "OldPassword1",
+                "new_password": "NewPassword2",
+                "confirm_new_password": "NewPassword2",
+            },
+        )
+        self.assertEqual(chg.status_code, 200)
+        relogin = self.client.post("/api/login", json={"username": "pw_user", "password": "NewPassword2"})
+        self.assertEqual(relogin.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

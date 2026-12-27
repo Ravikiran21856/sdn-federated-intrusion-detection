@@ -8,6 +8,10 @@ Coordinates the 4-Tier Defense Pipeline:
 """
 
 import os
+import io
+import csv
+import json
+import uuid
 import time
 import threading
 import numpy as np
@@ -15,8 +19,9 @@ import torch
 from torch.utils.data import DataLoader
 from typing import Dict, Any, List, Optional
 
-from config import ModelConfig, FederatedConfig, SDNConfig, DataConfig
+from config import ModelConfig, FederatedConfig, SDNConfig, DataConfig, OUTPUT_DIR
 from data.generator import SDNTrafficGenerator
+from data.loader import load_csv_federated_environment
 from data.preprocessor import FlowDataPreprocessor
 from data.dataset import FlowDataset
 from federated.client import SDNClient
@@ -24,6 +29,7 @@ from federated.server import FederatedServer
 from sdn.switch import OpenFlowSwitch, FlowRule
 from sdn.controller import DistributedSDNController
 from sdn.entropy import ShannonEntropyAnalyzer
+from evaluation.metrics import IDSEvaluator
 from backend.database import AegisDatabase, DEFAULT_DB_PATH
 from backend.auth import seed_default_users
 
@@ -648,3 +654,150 @@ class AegisNetEngine:
                 "num_clients": self.fed_cfg.num_clients,
                 "rounds": self.server.round_history,
             }
+
+    def install_manual_rule(
+        self,
+        domain_id: int,
+        src_ip: str,
+        dst_ip: str,
+        protocol: str,
+        dst_port: int,
+        action: str = "DROP",
+        priority: int = 65535,
+        ttl: int = 300,
+        actor: str = "admin",
+    ) -> Dict[str, Any]:
+        """Installs an operator-defined OpenFlow rule on the target SDN domain switch."""
+        with self._lock:
+            d_idx = max(0, min(len(self.switches) - 1, domain_id - 1))
+            sw = self.switches[d_idx]
+            rule_id = f"manual_{uuid.uuid4().hex[:8]}"
+            match = {
+                "src_ip": src_ip,
+                "dst_ip": dst_ip,
+                "protocol": protocol,
+                "dst_port": dst_port,
+            }
+            rule = FlowRule(
+                rule_id=rule_id,
+                priority=priority,
+                match=match,
+                action=action,
+                idle_timeout=ttl,
+                hard_timeout=max(ttl, self.sdn_cfg.hard_timeout),
+            )
+            sw.add_flow_rule(rule)
+            self._sync_rule_to_db(sw, rule)
+            self.db.record_audit_log(
+                actor=actor,
+                action="INSTALL_MANUAL_RULE",
+                target=f"{sw.name}:{rule_id}",
+                details=f"action={action}, match={match}, priority={priority}, ttl={ttl}",
+            )
+            return {
+                "switch": sw.name,
+                "rule_id": rule.rule_id,
+                "priority": rule.priority,
+                "match": rule.match,
+                "action": rule.action,
+                "packet_count": rule.packet_count,
+                "byte_count": rule.byte_count,
+                "created_at": time.strftime("%H:%M:%S", time.localtime(rule.created_at)),
+                "ttl": ttl,
+            }
+
+    def evaluate_dataset(
+        self,
+        csv_path: Optional[str] = None,
+        num_samples: int = 400,
+        actor: str = "operator",
+    ) -> Dict[str, Any]:
+        """
+        Evaluates the live Federated Beta-VAE model against either a CSV dataset or
+        freshly generated non-IID SDN benign/known/zero-day test flows.
+        """
+        with self._lock:
+            if csv_path:
+                env_data = load_csv_federated_environment(csv_path, config=self.data_cfg)
+                source_label = os.path.basename(csv_path)
+            else:
+                eval_cfg = DataConfig(
+                    num_clients=self.data_cfg.num_clients,
+                    num_samples_per_client=200,
+                    test_samples=num_samples,
+                )
+                env_data = SDNTrafficGenerator(eval_cfg).generate_federated_environment()
+                source_label = f"synthetic_sdn_benchmark ({num_samples} flows)"
+
+            test_norm = self.preprocessor.transform(env_data["test_features"])
+            test_tensor = torch.tensor(test_norm, dtype=torch.float32).to(self.device)
+            scores = self.server.global_model.compute_anomaly_score(test_tensor).cpu().numpy()
+            metrics = IDSEvaluator.evaluate(env_data["test_labels"], scores, self.threshold)
+
+            self.db.record_audit_log(
+                actor=actor,
+                action="DATASET_EVALUATE",
+                target=source_label,
+                details=f"samples={len(scores)}, roc_auc={metrics.get('roc_auc', 0):.4f}, zero_day_recall={metrics.get('zero_day_detection_rate', 0):.4f}",
+            )
+            return {
+                "source": source_label,
+                "sample_count": int(len(scores)),
+                "threshold": round(float(self.threshold), 4),
+                "metrics": metrics,
+            }
+
+    def get_telemetry_summary(self) -> Dict[str, Any]:
+        with self._lock:
+            summary = self.db.get_telemetry_summary()
+            summary["active_rules_count"] = sum(len(sw.flow_table) for sw in self.switches)
+            summary["total_forwarded"] = sum(sw.forwarded_packets for sw in self.switches)
+            summary["total_dropped"] = sum(sw.dropped_packets for sw in self.switches)
+            summary["fl_round"] = self.current_round
+            summary["threshold"] = round(float(self.threshold), 4)
+            return summary
+
+    def export_events_csv(self, limit: int = 500) -> str:
+        """Serializes persisted flow telemetry events into CSV format for SOC export."""
+        events = self.db.get_flow_events(limit=limit)
+        buf = io.StringIO()
+        fieldnames = [
+            "id", "timestamp", "domain_id", "switch_name", "traffic_type",
+            "src_ip", "dst_ip", "dst_port", "protocol", "anomaly_score",
+            "threshold", "entropy", "tier_resolved", "is_anomaly",
+            "mitigation_applied", "rule_id", "data_plane_action", "latency_ms",
+        ]
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        for ev in events:
+            writer.writerow({k: ev.get(k) for k in fieldnames})
+        return buf.getvalue()
+
+    def save_checkpoint_bundle(self, actor: str = "admin") -> Dict[str, Any]:
+        """Saves both the Federated Beta-VAE weights checkpoint and preprocessor state."""
+        with self._lock:
+            self._save_checkpoint()
+            prep_dir = os.path.dirname(os.path.abspath(self.checkpoint_path)) if self.checkpoint_path else OUTPUT_DIR
+            os.makedirs(prep_dir, exist_ok=True)
+            prep_path = os.path.join(prep_dir, "preprocessor.joblib")
+            self.preprocessor.save(prep_path)
+            self.db.record_audit_log(
+                actor=actor,
+                action="SAVE_CHECKPOINT",
+                target=self.checkpoint_path or "memory",
+                details=f"round={self.current_round}, threshold={self.threshold:.4f}",
+            )
+            return {
+                "status": "saved",
+                "checkpoint_path": self.checkpoint_path,
+                "preprocessor_path": prep_path,
+                "fl_round": self.current_round,
+                "threshold": round(float(self.threshold), 4),
+            }
+
+    def get_ablation_benchmarks(self) -> List[Dict[str, Any]]:
+        ablation_path = os.path.join(OUTPUT_DIR, "ablation_results.json")
+        if os.path.exists(ablation_path):
+            with open(ablation_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        return []

@@ -1,0 +1,98 @@
+[
+  {
+    "variant": "AEGISNET (FedProx + LDP)",
+    "aggregation": "fedprox",
+    "fedprox_mu": 0.01,
+    "dp_noise_std": 0.001,
+    "dp_epsilon": 6254.6167,
+    "metrics": {
+      "roc_auc": 0.971932,
+      "precision": 0.9317697228144989,
+      "recall": 0.874,
+      "f1_score": 0.9019607843137255,
+      "false_positive_rate": 0.063999999999872,
+      "benign_accuracy": 0.9359999999999999,
+      "known_attack_detection_rate": 1.0,
+      "zero_day_detection_rate": 0.748,
+      "confusion_matrix": {
+        "TN": 468,
+        "FP": 32,
+        "FN": 63,
+        "TP": 437
+      },
+      "threshold_used": 2.0849714736143743
+    }
+  },
+  {
+    "variant": "FedProx (No DP)",
+    "aggregation": "fedprox",
+    "fedprox_mu": 0.01,
+    "dp_noise_std": 0.0,
+    "dp_epsilon": null,
+    "metrics": {
+      "roc_auc": 0.971912,
+      "precision": 0.9317697228144989,
+      "recall": 0.874,
+      "f1_score": 0.9019607843137255,
+      "false_positive_rate": 0.063999999999872,
+      "benign_accuracy": 0.9359999999999999,
+      "known_attack_detection_rate": 1.0,
+      "zero_day_detection_rate": 0.748,
+      "confusion_matrix": {
+        "TN": 468,
+        "FP": 32,
+        "FN": 63,
+        "TP": 437
+      },
+      "threshold_used": 2.0882558524608608
+    }
+  },
+  {
+    "variant": "FedAvg (No Proximal, No DP)",
+    "aggregation": "fedavg",
+    "fedprox_mu": 0.0,
+    "dp_noise_std": 0.0,
+    "dp_epsilon": null,
+    "metrics": {
+      "roc_auc": 0.972712,
+      "precision": 0.9337606837606838,
+      "recall": 0.874,
+      "f1_score": 0.9028925619834711,
+      "false_positive_rate": 0.061999999999876,
+      "benign_accuracy": 0.938,
+      "known_attack_detection_rate": 1.0,
+      "zero_day_detection_rate": 0.748,
+      "confusion_matrix": {
+        "TN": 469,
+        "FP": 31,
+        "FN": 63,
+        "TP": 437
+      },
+      "threshold_used": 2.0866396983464557
+    }
+  },
+  {
+    "variant": "Isolation Forest (Centralized Baseline)",
+    "aggregation": "centralized",
+    "fedprox_mu": 0.0,
+    "dp_noise_std": 0.0,
+    "dp_epsilon": null,
+    "metrics": {
+      "roc_auc": 0.984648,
+      "precision": 0.9446640316205533,
+      "recall": 0.956,
+      "f1_score": 0.9502982107355865,
+      "false_positive_rate": 0.055999999999888,
+      "benign_accuracy": 0.944,
+      "known_attack_detection_rate": 1.0,
+      "zero_day_detection_rate": 0.912,
+      "confusion_matrix": {
+        "TN": 472,
+        "FP": 28,
+        "FN": 22,
+        "TP": 478
+      },
+      "threshold_used": 0.037174062535690056
+    }
+  }
+]

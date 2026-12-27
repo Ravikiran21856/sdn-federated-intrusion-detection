@@ -464,3 +464,92 @@ class AegisDatabase:
                 "UPDATE users SET last_login_at = ? WHERE username = ?",
                 (time.strftime("%Y-%m-%d %H:%M:%S"), username.strip().lower()),
             )
+
+    def update_user_password(self, username: str, new_password_hash: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ? WHERE username = ?",
+                (new_password_hash, username.strip().lower()),
+            )
+            return cur.rowcount > 0
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        """Lists registered operator accounts without exposing password hashes."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT username, email, display_name, role, permissions_json, created_at, last_login_at
+                FROM users
+                ORDER BY created_at ASC
+                """
+            ).fetchall()
+            return [
+                {
+                    "username": r["username"],
+                    "email": r["email"],
+                    "display_name": r["display_name"],
+                    "role": r["role"],
+                    "permissions": json.loads(r["permissions_json"]),
+                    "created_at": r["created_at"],
+                    "last_login_at": r["last_login_at"],
+                }
+                for r in rows
+            ]
+
+    def get_telemetry_summary(self) -> Dict[str, Any]:
+        """Computes aggregated telemetry statistics directly from SQLite WAL tables."""
+        with self._connect() as conn:
+            agg = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_events,
+                    COALESCE(SUM(CASE WHEN is_anomaly = 1 THEN 1 ELSE 0 END), 0) AS anomalies_detected,
+                    COALESCE(SUM(CASE WHEN is_anomaly = 0 THEN 1 ELSE 0 END), 0) AS benign_count,
+                    COALESCE(SUM(CASE WHEN is_anomaly = 1 AND LOWER(traffic_type) LIKE '%zero-day%' THEN 1 ELSE 0 END), 0) AS zero_day_count,
+                    COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
+                FROM flow_events
+                """
+            ).fetchone()
+
+            domain_rows = conn.execute(
+                """
+                SELECT
+                    domain_id,
+                    COUNT(*) AS total_flows,
+                    COALESCE(SUM(CASE WHEN is_anomaly = 1 THEN 1 ELSE 0 END), 0) AS anomalies,
+                    COALESCE(AVG(anomaly_score), 0.0) AS avg_score
+                FROM flow_events
+                GROUP BY domain_id
+                ORDER BY domain_id ASC
+                """
+            ).fetchall()
+
+            tier_rows = conn.execute(
+                """
+                SELECT tier_resolved AS tier, COUNT(*) AS count
+                FROM flow_events
+                GROUP BY tier_resolved
+                ORDER BY count DESC
+                """
+            ).fetchall()
+
+            return {
+                "total_events": int(agg["total_events"]),
+                "anomalies_detected": int(agg["anomalies_detected"]),
+                "benign_count": int(agg["benign_count"]),
+                "zero_day_count": int(agg["zero_day_count"]),
+                "avg_latency_ms": round(float(agg["avg_latency_ms"]), 3),
+                "domain_breakdown": [
+                    {
+                        "domain_id": int(r["domain_id"]),
+                        "total_flows": int(r["total_flows"]),
+                        "anomalies": int(r["anomalies"]),
+                        "avg_score": round(float(r["avg_score"]), 4),
+                    }
+                    for r in domain_rows
+                ],
+                "tier_breakdown": [
+                    {"tier": r["tier"], "count": int(r["count"])}
+                    for r in tier_rows
+                ],
+            }

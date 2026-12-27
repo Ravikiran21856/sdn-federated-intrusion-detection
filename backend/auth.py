@@ -20,6 +20,12 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from backend.schemas import UserInfo, SignupRequest
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # Signing key (configurable via environment variable for production deployments)
 _SECRET_KEY = os.environ.get("AEGISNET_SECRET_KEY", "aegisnet-sdn-federated-ids-dev-key-2026").encode("utf-8")
 _TOKEN_TTL_SEC = 86400  # 24 hours
@@ -340,3 +346,11 @@ def get_operator_or_demo_user(
     if not credentials:
         return None
     return verify_access_token(credentials.credentials)
+
+
+def change_user_password(db: Any, username: str, current_password: str, new_password: str) -> bool:
+    """Verifies current credentials and updates the operator's salted PBKDF2 password hash."""
+    verified = authenticate_user(username, current_password, db=db)
+    if not verified:
+        return False
+    return db.update_user_password(verified.username, hash_password(new_password))
