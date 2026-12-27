@@ -92,6 +92,7 @@ class IDSBackend:
 
         self.event_history = []
         self.current_round = 3
+        self.users = {}
         print(f"[+] Web Application Backend Ready! Initial threshold: {self.threshold:.4f}")
 
     def train_next_fl_round(self):
@@ -256,6 +257,13 @@ class RequestHandler(SimpleHTTPRequestHandler):
             self._send_json(backend.get_all_rules())
         elif parsed.path == "/api/history":
             self._send_json(backend.event_history)
+        elif parsed.path == "/api/auth/me":
+            self._send_json({
+                "username": "admin",
+                "display_name": "Administrator",
+                "role": "SDN_ROOT_ADMIN",
+                "permissions": ["all", "fl_train", "mitigate", "purge_rules"],
+            })
         else:
             return super().do_GET()
 
@@ -269,20 +277,74 @@ class RequestHandler(SimpleHTTPRequestHandler):
         except Exception:
             data = {}
 
-        if parsed.path == "/api/login":
-            username = data.get("username", "")
-            password = data.get("password", "")
-            # Default demo admin credentials: admin / admin or admin / admin123
-            if username == "admin" and (password == "admin" or password == "admin123" or password == "aegisnet2026"):
+        if parsed.path in ("/api/signup", "/api/register"):
+            uname = str(data.get("username", "")).strip().lower()
+            email = str(data.get("email", "")).strip().lower()
+            dname = str(data.get("display_name", uname)).strip() or uname
+            pw = str(data.get("password", ""))
+            role = str(data.get("role", "SOC_ANALYST")).strip() or "SOC_ANALYST"
+            if len(uname) < 3 or len(pw) < 6 or "@" not in email:
+                self._send_json({"success": False, "detail": "Invalid signup details."}, status_code=422)
+                return
+            if uname in ("admin", "analyst") or uname in backend.users:
+                self._send_json({"success": False, "detail": f"Username '{uname}' is already registered."}, status_code=409)
+                return
+            perms = ["all", "fl_train", "mitigate", "purge_rules"] if role == "SDN_ROOT_ADMIN" else ["view_telemetry", "analyze_flow"]
+            backend.users[uname] = {"username": uname, "email": email, "display_name": dname, "password": pw, "role": role, "permissions": perms}
+            tok = "aegis_tok_" + uname + "_" + str(int(time.time()))
+            self._send_json({
+                "success": True,
+                "token": tok,
+                "access_token": tok,
+                "token_type": "bearer",
+                "username": uname,
+                "email": email,
+                "user": dname,
+                "role": role,
+                "permissions": perms,
+            }, status_code=201)
+        elif parsed.path == "/api/login":
+            username = str(data.get("username", "")).strip().lower()
+            password = str(data.get("password", ""))
+            matched = backend.users.get(username)
+            if not matched:
+                for u in backend.users.values():
+                    if u["email"] == username:
+                        matched = u
+                        break
+            if matched and matched["password"] == password:
+                tok = "aegis_tok_" + matched["username"] + "_" + str(int(time.time()))
+                self._send_json({
+                    "success": True,
+                    "token": tok,
+                    "access_token": tok,
+                    "token_type": "bearer",
+                    "username": matched["username"],
+                    "email": matched["email"],
+                    "user": matched["display_name"],
+                    "role": matched["role"],
+                    "permissions": matched["permissions"],
+                })
+            elif username == "admin" and password in ("admin", "admin123", "aegisnet2026"):
                 self._send_json({
                     "success": True,
                     "token": "aegis_admin_token_" + str(int(time.time())),
                     "user": "Administrator",
                     "role": "SDN_ROOT_ADMIN",
-                    "permissions": ["all", "fl_train", "mitigate", "purge_rules"]
+                    "permissions": ["all", "fl_train", "mitigate", "purge_rules"],
+                })
+            elif username == "analyst" and password in ("analyst", "analyst123"):
+                self._send_json({
+                    "success": True,
+                    "token": "aegis_analyst_token_" + str(int(time.time())),
+                    "user": "SOC Analyst",
+                    "role": "SOC_ANALYST",
+                    "permissions": ["view_telemetry", "analyze_flow"],
                 })
             else:
                 self._send_json({"success": False, "error": "Invalid username or password. Use admin / admin."}, status_code=401)
+        elif parsed.path == "/api/logout":
+            self._send_json({"success": True, "message": "Signed out."})
         elif parsed.path == "/api/train_round":
             res = backend.train_next_fl_round()
             self._send_json(res)
