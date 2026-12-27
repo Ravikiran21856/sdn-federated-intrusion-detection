@@ -73,6 +73,9 @@ $RECYCLE.BIN/
 *.db
 *.db-wal
 *.db-shm
+output/*.pt
+*.pid
+output/server_*.log
 
 # Trained model checkpoints
 output/*.pt
