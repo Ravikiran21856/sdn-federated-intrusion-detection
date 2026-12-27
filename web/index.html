@@ -347,15 +347,23 @@
                 </button>
 
                 <!-- Operator Authentication Section (Login / Signup / Session) -->
-                <div id="auth-container" class="flex items-center">
-                    <button onclick="openLoginModal(null, 'login')" id="btn-login-open" class="glass-btn bg-gradient-to-r from-cyan-600/70 to-indigo-600/70 hover:from-cyan-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 border-cyan-400/40">
-                        <span>🔐</span> <span>Login / Sign Up</span>
-                    </button>
+                <div id="auth-container" class="flex items-center gap-2">
+                    <div id="auth-guest-actions" class="flex items-center gap-2">
+                        <button onclick="openLoginModal(null, 'login')" id="btn-login-open" class="glass-btn hover:border-cyan-400/50 text-white px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5">
+                            <span>🔐</span> <span>Sign In</span>
+                        </button>
+                        <button onclick="openLoginModal(null, 'signup')" id="btn-signup-open" class="glass-btn bg-gradient-to-r from-cyan-600/80 to-indigo-600/80 hover:from-cyan-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 border-cyan-400/40">
+                            <span>✨</span> <span>Create Account</span>
+                        </button>
+                    </div>
                     <div id="admin-badge-logged" class="hidden flex items-center gap-2 bg-emerald-950/70 border border-emerald-500/50 px-3 py-1.5 rounded-xl shadow-inner backdrop-blur-md">
                         <span id="auth-role-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
                         <span id="auth-user-display" class="text-[11px] font-bold text-white max-w-[110px] truncate">Administrator</span>
                         <span id="auth-role-label" class="text-[10px] font-bold text-emerald-300 font-mono bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded">ADMIN</span>
-                        <button onclick="logoutAdmin()" title="Sign Out" class="text-[10px] bg-white/10 hover:bg-rose-950 hover:text-rose-300 text-slate-300 px-2 py-1 rounded-lg ml-0.5 font-semibold transition border border-white/10">
+                        <button onclick="openLoginModal(null, 'signup')" title="Create Another Operator Account" class="text-[10px] bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 px-2 py-1 rounded-lg font-semibold transition border border-cyan-400/30">
+                            + Account
+                        </button>
+                        <button onclick="logoutAdmin()" title="Sign Out" class="text-[10px] bg-white/10 hover:bg-rose-950 hover:text-rose-300 text-slate-300 px-2 py-1 rounded-lg font-semibold transition border border-white/10">
                             Logout
                         </button>
                     </div>
@@ -1777,14 +1785,14 @@
         }
 
         function updateAuthUI() {
-            const btnOpen = document.getElementById('btn-login-open');
+            const guestActions = document.getElementById('auth-guest-actions');
             const badgeLogged = document.getElementById('admin-badge-logged');
             const nameEl = document.getElementById('auth-user-display');
             const roleEl = document.getElementById('auth-role-label');
             const dotEl = document.getElementById('auth-role-dot');
 
             if (currentUser || isAdmin) {
-                btnOpen.classList.add('hidden');
+                if (guestActions) guestActions.classList.add('hidden');
                 badgeLogged.classList.remove('hidden');
                 const displayName = currentUser ? currentUser.display_name : 'Administrator';
                 if (nameEl) nameEl.innerText = displayName;
@@ -1804,7 +1812,7 @@
                     }
                 }
             } else {
-                btnOpen.classList.remove('hidden');
+                if (guestActions) guestActions.classList.remove('hidden');
                 badgeLogged.classList.add('hidden');
             }
         }
@@ -1911,6 +1919,14 @@
             return fallback;
         }
 
+        function getOfflineUsers() {
+            try {
+                return JSON.parse(localStorage.getItem('aegis_local_users') || '[]');
+            } catch (_) {
+                return [];
+            }
+        }
+
         async function handleLoginSubmit(e) {
             e.preventDefault();
             const u = document.getElementById('admin-username').value.trim();
@@ -1935,15 +1951,22 @@
                 }
                 setAuthNotice(formatApiError(data, "Invalid username/email or password."), 'error');
             } catch (err) {
-                // Network-only fallback for static GitHub Pages preview
-                if (u.toLowerCase() === "admin" && (p === "admin" || p === "admin123" || p === "aegisnet2026")) {
+                // Network-only fallback for static GitHub Pages / offline preview
+                const ident = u.toLowerCase();
+                const offlineMatch = getOfflineUsers().find(
+                    acct => (acct.username === ident || acct.email === ident) && acct.password === p
+                );
+                if (offlineMatch) {
+                    saveSession(offlineMatch);
+                    closeLoginModal();
+                } else if (ident === "admin" && (p === "admin" || p === "admin123" || p === "aegisnet2026")) {
                     saveSession({ username: 'admin', user: 'Administrator', role: 'SDN_ROOT_ADMIN', permissions: ['all'] });
                     closeLoginModal();
-                } else if (u.toLowerCase() === "analyst" && (p === "analyst" || p === "analyst123")) {
+                } else if (ident === "analyst" && (p === "analyst" || p === "analyst123")) {
                     saveSession({ username: 'analyst', user: 'SOC Analyst', role: 'SOC_ANALYST', permissions: ['view_telemetry', 'analyze_flow'] });
                     closeLoginModal();
                 } else {
-                    setAuthNotice("Backend unreachable. In offline preview mode use admin / admin or analyst / analyst.", 'warn');
+                    setAuthNotice("Invalid credentials for offline mode (or use admin / admin).", 'warn');
                 }
             } finally {
                 btn.disabled = false;
@@ -1958,6 +1981,8 @@
             const email = document.getElementById('signup-email').value.trim().toLowerCase();
             const password = document.getElementById('signup-password').value;
             const confirm_password = document.getElementById('signup-confirm-password').value;
+            const roleEl = document.getElementById('signup-role');
+            const role = roleEl ? roleEl.value : 'SDN_ROOT_ADMIN';
             const btn = document.getElementById('btn-submit-signup');
 
             if (password.length < 6) {
@@ -1977,7 +2002,7 @@
                 const res = await fetch('/api/signup', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ display_name, username, email, password, confirm_password })
+                    body: JSON.stringify({ display_name, username, email, password, confirm_password, role })
                 });
                 const data = await res.json().catch(() => ({}));
 
@@ -1991,7 +2016,23 @@
                 }
                 setAuthNotice(formatApiError(data, "Could not create account. Please check your details."), 'error');
             } catch (err) {
-                setAuthNotice("Cannot reach backend server to create account. Start the FastAPI server first.", 'warn');
+                // Static / GitHub Pages offline preview account registration
+                const existing = getOfflineUsers();
+                if (existing.some(u => u.username === username || u.email === email) || username === 'admin' || username === 'analyst') {
+                    setAuthNotice("Username or email is already registered.", 'error');
+                } else {
+                    const perms = role === 'SDN_ROOT_ADMIN'
+                        ? ['all', 'fl_train', 'mitigate', 'purge_rules', 'view_telemetry']
+                        : ['view_telemetry', 'analyze_flow'];
+                    const newUser = { username, email, user: display_name, role, permissions: perms, password };
+                    existing.push(newUser);
+                    localStorage.setItem('aegis_local_users', JSON.stringify(existing));
+                    saveSession(newUser);
+                    document.getElementById('operator-signup-form').reset();
+                    updatePasswordStrength('');
+                    setAuthNotice(`Welcome, ${display_name}! Account saved locally and signed in.`, 'success');
+                    setTimeout(closeLoginModal, 700);
+                }
             } finally {
                 btn.disabled = false;
                 btn.innerHTML = `<span>✨</span> Create Account`;
@@ -2190,16 +2231,20 @@
                 </div>
 
                 <div>
+                    <label class="block text-xs font-bold uppercase text-slate-400 mb-1 tracking-wider">Account Role</label>
+                    <select id="signup-role" class="w-full glass-input rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none font-mono">
+                        <option value="SDN_ROOT_ADMIN" selected>Root Admin (Full SDN Control &amp; FL Training)</option>
+                        <option value="SOC_ANALYST">SOC Analyst (Telemetry Viewing &amp; Flow Analysis)</option>
+                    </select>
+                </div>
+
+                <div>
                     <label class="block text-xs font-bold uppercase text-slate-400 mb-1 tracking-wider">Confirm Password</label>
                     <div class="relative">
                         <input type="password" id="signup-confirm-password" required minlength="6" maxlength="128" placeholder="Repeat password" autocomplete="new-password" class="w-full glass-input rounded-xl pl-4 pr-10 py-2 text-xs text-white focus:outline-none font-mono">
                         <button type="button" onclick="togglePasswordField('signup-confirm-password', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">👁</button>
                     </div>
                 </div>
-
-                <p class="text-[10px] text-slate-400">
-                    New accounts are granted the <code class="text-cyan-300 font-mono">SOC_ANALYST</code> role (telemetry viewing &amp; custom flow analysis).
-                </p>
 
                 <div class="pt-1 flex gap-3">
                     <button type="button" onclick="closeLoginModal()" class="flex-1 glass-btn py-2.5 rounded-xl text-xs font-semibold text-slate-300 transition">

@@ -17,6 +17,15 @@ class SignupRequest(BaseModel):
     display_name: str = Field(..., min_length=2, max_length=64, description="Full or display name")
     password: str = Field(..., min_length=6, max_length=128, description="Password (min 6 characters)")
     confirm_password: Optional[str] = Field(default=None, max_length=128, description="Optional password confirmation")
+    role: Literal["SOC_ANALYST", "SDN_ROOT_ADMIN"] = Field(
+        default="SOC_ANALYST",
+        description="Requested operator role (SOC_ANALYST or SDN_ROOT_ADMIN)",
+    )
+    invite_code: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="Optional admin invite code when AEGISNET_STRICT_AUTH is enabled",
+    )
 
     @field_validator("username")
     @classmethod

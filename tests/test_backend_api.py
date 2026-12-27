@@ -419,6 +419,44 @@ class TestAegisNetBackendAPI(unittest.TestCase):
         relogin = self.client.post("/api/login", json={"username": "pw_user", "password": "NewPassword2"})
         self.assertEqual(relogin.status_code, 200)
 
+    def test_signup_admin_role_demo_and_strict_mode(self):
+        # Demo mode allows creating an SDN_ROOT_ADMIN account cleanly from the dashboard
+        res = self.client.post(
+            "/api/signup",
+            json={
+                "username": "admin_op2",
+                "email": "admin_op2@example.com",
+                "display_name": "Second Admin",
+                "password": "AdminPassword123",
+                "confirm_password": "AdminPassword123",
+                "role": "SDN_ROOT_ADMIN",
+            },
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.json()["role"], "SDN_ROOT_ADMIN")
+
+        # Strict mode requires invite code for SDN_ROOT_ADMIN signup
+        prev = os.environ.get("AEGISNET_STRICT_AUTH")
+        os.environ["AEGISNET_STRICT_AUTH"] = "true"
+        try:
+            blocked = self.client.post(
+                "/api/signup",
+                json={
+                    "username": "admin_op3",
+                    "email": "admin_op3@example.com",
+                    "display_name": "Blocked Admin",
+                    "password": "AdminPassword123",
+                    "confirm_password": "AdminPassword123",
+                    "role": "SDN_ROOT_ADMIN",
+                },
+            )
+            self.assertEqual(blocked.status_code, 403)
+        finally:
+            if prev is None:
+                os.environ.pop("AEGISNET_STRICT_AUTH", None)
+            else:
+                os.environ["AEGISNET_STRICT_AUTH"] = prev
+
 
 if __name__ == "__main__":
     unittest.main()

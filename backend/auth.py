@@ -114,7 +114,8 @@ def seed_default_users(db: Any):
 
 def register_user(db: Any, req: SignupRequest) -> UserInfo:
     """
-    Creates a new operator account in SQLite with the least-privilege SOC_ANALYST role.
+    Creates a new operator account in SQLite. Defaults to SOC_ANALYST; allows
+    SDN_ROOT_ADMIN in local demo mode or when the configured invite code is supplied.
     Raises HTTP 409 Conflict if the username or email is already registered.
     """
     exists = db.user_exists(req.username, req.email)
@@ -129,13 +130,28 @@ def register_user(db: Any, req: SignupRequest) -> UserInfo:
             detail=f"Email '{req.email}' is already registered.",
         )
 
+    role = getattr(req, "role", "SOC_ANALYST") or "SOC_ANALYST"
+    if role == "SDN_ROOT_ADMIN":
+        strict = os.environ.get("AEGISNET_STRICT_AUTH", "false").strip().lower() in {"1", "true", "yes"}
+        expected_code = os.environ.get("AEGISNET_ADMIN_INVITE_CODE", "AEGISNET-ADMIN")
+        provided_code = getattr(req, "invite_code", None) or ""
+        if strict and not hmac.compare_digest(provided_code, expected_code):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Valid admin invite code required to register an SDN_ROOT_ADMIN account in strict mode.",
+            )
+        permissions = ["all", "fl_train", "mitigate", "purge_rules", "view_telemetry"]
+    else:
+        role = "SOC_ANALYST"
+        permissions = ["view_telemetry", "analyze_flow"]
+
     created = db.create_user(
         username=req.username,
         email=req.email,
         display_name=req.display_name,
         password_hash=hash_password(req.password),
-        role="SOC_ANALYST",
-        permissions=["view_telemetry", "analyze_flow"],
+        role=role,
+        permissions=permissions,
     )
     return UserInfo(
         username=created["username"],
